@@ -20,7 +20,7 @@ interface Clip {
 }
 interface Detail {
   span: [number, number]; revision: number; speed: SpeedPoint[]; owners: Series;
-  vision: SpeedPoint[]; cruise: SpeedPoint[]; pre_roll_ns: number;
+  vision: SpeedPoint[]; cruise: SpeedPoint[]; engaged?: Series; pre_roll_ns: number;
 }
 const props = defineProps<{readOnly: boolean; status?: PanelStatus | null; drives?: SpeedRow[]; driveQueue?: string}>();
 const emit = defineEmits<{run: [name: ActionName, state: ActionState]; stop: [job: Job]; details: [job: Job]}>();
@@ -111,6 +111,29 @@ const dashboard = computed(() => speedAt(detail.value?.speed ?? [], ns.value));
 const recorded = computed(() => speedAt(detail.value?.vision ?? [], ns.value));
 const cruise = computed(() => speedAt(detail.value?.cruise ?? [], ns.value));
 const owner = computed(() => valueAt(detail.value?.owners, ns.value));
+// What the intervention did, from the logs: openpilot still engaged a second later is an override; otherwise it
+// disengaged. "back" is when the machine holds the speed again (override) or openpilot is engaged again.
+const effect = computed(() => {
+  const c = clip.value, d = detail.value;
+  if (!c || !d || !d.engaged) return null;
+  const later = (series: Series, ok: (v: unknown) => boolean) => series.find(([t, v]) => t > c.at_ns && ok(v))?.[0] ?? null;
+  const engaged = valueAt(d.engaged, c.at_ns + 1e9);
+  if (engaged === undefined || engaged === null) return {type: 'unknown', back: null};
+  if (engaged === true) return {type: 'override', back: later(d.owners, v => v === 'openpilot' || v === 'cruise')};
+  return {type: 'disengage', back: later(d.engaged, v => v === true)};
+});
+const how = {gas: 'You pressed the accelerator', brake: 'You pressed the brake', cancel: 'You cancelled with the button'};
+const effectText = computed(() => {
+  const e = effect.value, c = clip.value;
+  if (!e || !c) return '';
+  const after = (t: number | null, what: string) => t === null ? `${what} not before the end of the drive`
+    : `${what} after ${Math.round((t - c.at_ns) / 1e9)} s (${clockOf(second(t))})`;
+  if (e.type === 'override') return `${how[c.kind]}: override, openpilot stayed engaged. ${after(e.back, 'It took the speed back')}.`;
+  if (e.type === 'disengage') return `${how[c.kind]}: openpilot disengaged. ${after(e.back, 'Engaged again')}.`;
+  return `${how[c.kind]}. The log does not say whether openpilot stayed engaged.`;
+});
+const typeName = computed(() => labels[clip.value?.kind ?? 'gas'] + (effect.value?.type === 'override' ? ' · override'
+  : effect.value?.type === 'disengage' ? ' · disengaged' : ''));
 const ownerName = computed(() => owner.value === 'driver' ? 'Driver' : owner.value === 'openpilot' ? 'openpilot'
   : owner.value === 'cruise' ? 'Cruise' : 'Unknown');
 const humanInterval = computed(() => {
@@ -230,9 +253,16 @@ function path(points: SpeedPoint[], from: number, to: number, x: (v: number) => 
         <path v-for="(points, key) in curves" :key="key" :class="['rg-line','iv-'+key]" :d="path(points,from,to,x)"/>
         <line v-if="second(clip.at_ns)>=from && second(clip.at_ns)<=to" class="sr-block-start" y1="0" y2="58"
               :x1="x(second(clip.at_ns))" :x2="x(second(clip.at_ns))"/>
+        <text v-if="second(clip.at_ns)>=from && second(clip.at_ns)<=to" :x="x(second(clip.at_ns))+4" y="10" font-size="10"
+              fill="currentColor">{{ typeName }}</text>
+        <template v-if="effect?.back && second(effect.back)>=from && second(effect.back)<=to">
+          <line class="sr-block-start" y1="0" y2="58" opacity="0.45" :x1="x(second(effect.back))" :x2="x(second(effect.back))"/>
+          <text :x="x(second(effect.back))+4" y="10" font-size="10" fill="currentColor" opacity="0.7">
+            {{ effect.type === 'override' ? 'openpilot back' : 'engaged again' }}</text></template>
       </svg></div></template>
     <template #side><section class="sr-card" aria-labelledby="iv-event">
-      <h3 id="iv-event">{{ labels[clip.kind] }} · {{ clockOf(clip.second) }}</h3>
+      <h3 id="iv-event">{{ typeName }} · {{ clockOf(clip.second) }}</h3>
+      <p v-if="effectText">{{ effectText }}</p>
       <p class="dr-hint">Before the intervention: {{ clip.source === 'openpilot' ? 'openpilot longitudinal' : 'cruise' }}.
         <template v-if="clip.decision !== 'pending'">{{ decisions[clip.decision] }} · {{ clip.reviewer }}.</template>
         <template v-if="!clip.active">Not found in the latest scan; your review is kept.</template></p>

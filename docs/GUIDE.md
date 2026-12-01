@@ -60,7 +60,7 @@ stay out. The tab remains visible when the queue is empty. For a new drive, use 
 **Find interventions** in the full queue. It proposes accelerator or brake presses and driver cancellations while
 openpilot or cruise held the speed; running it again keeps existing decisions.
 
-Open a clip to see the road video starting 15 seconds before the intervention. The speed lane compares your dashboard,
+Open a clip to see the road video starting 15 seconds before the intervention. Its title says what the intervention did, from the logs: **override** (openpilot stayed engaged and took the speed back, with when) or **disengaged** (and when it was engaged again). In the speed lane the dashed line with its name marks the press, and a fainter line marks where openpilot came back. The speed lane compares your dashboard,
 the recorded vision proposal and the cruise set speed; a missing value is shown as a dash. The proposal is what the
 comma displayed and need not have been the active controller. Use **From here** and **To here** on the player to select
 what should be learned, including an earlier approach or the recovery. **Use my speed** takes the dashboard speed only

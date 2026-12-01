@@ -175,6 +175,8 @@ def detail(store, drives, route):
     return {'revision': revision, 'span': span, 'owners': list(owners.changes()), 'speed': speed_curve(merged, span),
             'vision': [[t, v if v and v > 0 else None] for t, v in series.get('vis_limit', ())],
             'cruise': [[t, v if v and 0 < v < 250 else None] for t, v in series.get('v_cruise', ())],
+            # selfdriveState.enabled: tells an override (openpilot stays engaged) from a disengagement.
+            'engaged': list(Step(series.get('sd_enabled')).changes()),
             'pre_roll_ns': PRE_ROLL_NS}
 
 
