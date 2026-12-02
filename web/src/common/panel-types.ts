@@ -91,12 +91,13 @@ export interface ActionOptions {
   /** How the number in force reaches the brain's speed (train_brain, #104): bell when not given, a bell around the
    * number; class, on its class alone, as every brain before 16 Nov 2026. */
   number_path?: 'bell' | 'class';
-  picture?: 'on' | 'off';
   keep?: 'best' | 'last';
   balance?: 'on' | 'off';
   /** Stand still (train_brain, #117 step B): off when not given, the table 1..200; on, 0..200 and 0 where the car stood. */
   stand?: 'on' | 'off';
   seeds?: 'all' | 'one';
+  /** Epochs per seed for this brain run. Omit to use the setting saved on the server. */
+  epochs?: string;
   /** The map's limit as an input of the brain (train_brain, #85): off when not given. */
   map?: 'on' | 'off';
   /** The brain's applicability head (train_brain, #89; on when not given; off: --no-applicability, the signs taken). */

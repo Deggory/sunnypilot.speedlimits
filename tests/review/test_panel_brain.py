@@ -71,6 +71,7 @@ def brain_script(checkout):
                       'echo "number path: ${NNSLR_BRAIN_NUMBER_PATH-unset}"\n'
                       'echo "situation options: $NNSLR_BRAIN_PICTURE $NNSLR_BRAIN_KEEP $NNSLR_BRAIN_BALANCE"\n'
                       'echo "stand still: ${NNSLR_BRAIN_STAND-unset}"\n'
+                      'echo "epochs: ${NNSLR_BRAIN_EPOCHS:-40}"\n'
                       'echo "routes from: ${NNSLR_BRAIN_ROUTES_FROM-unset}"\n')
     script.chmod(0o755)
     return script
@@ -413,40 +414,59 @@ def test_models_say_the_number_path_of_a_brain():
 
 
 def test_situation_options_reach_train_and_pipeline_and_are_never_dropped(root, checkout, monkeypatch):
+    from nnslr_tools import train_settings
+
     brain_script(checkout)
     scanned(root)
     server = RunningServer(root)
     panel = server.app.panel = Panel(root, repo=checkout)
     panel.activities = list
-    choices = {'picture': 'off', 'keep': 'last', 'balance': 'on', 'stand': 'on'}
+    choices = {'keep': 'last', 'balance': 'on', 'stand': 'on'}
     try:
-        for key in choices:
+        for key in (*choices, 'picture', 'epochs'):
             for wrong in (None, True, 1, [], {}, '', 'invalid'):
                 status, _, data = server.request('POST', '/api/panel/run/train_brain', body={key: wrong})
                 assert (status, json_of(data)['error']) == (400, 'bad_option'), data
+        for body in ({'picture': 'off'}, {'epochs': '0'}, {'epochs': '201'}, {'epochs': '1.5'}):
+            status, _, data = server.request('POST', '/api/panel/run/train_brain', body=body)
+            assert (status, json_of(data)['error']) == (400, 'bad_option'), data
         assert panel.jobs() == []
-        status, _, data = server.request('POST', '/api/panel/run/train_brain', body=choices)
+        train_settings.save(root, {'training': 'train_brain', 'values': {'epochs': 75}}, 'admin')
+        status, _, data = server.request('POST', '/api/panel/run/train_brain', body={**choices, 'epochs': '12'})
         assert status == 200, data
         job = json_of(data)['id']
         finished(panel, job)
-        assert 'situation options: 0 last 1' in full_log(panel, job)
+        assert 'situation options: 1 last 1' in full_log(panel, job)
         assert 'stand still: 1' in full_log(panel, job)
+        assert 'epochs: 12' in full_log(panel, job)
+        assert train_settings.values(root, 'train_brain')['epochs'] == 75
         assert {key: panel._brain_choices({})[key] for key in
                 ('NNSLR_BRAIN_PICTURE', 'NNSLR_BRAIN_KEEP', 'NNSLR_BRAIN_BALANCE', 'NNSLR_BRAIN_STAND')} == {
-                    'NNSLR_BRAIN_PICTURE': '1', 'NNSLR_BRAIN_KEEP': 'best', 'NNSLR_BRAIN_BALANCE': '0',
-                    'NNSLR_BRAIN_STAND': '0'}
+                     'NNSLR_BRAIN_PICTURE': '1', 'NNSLR_BRAIN_KEEP': 'best', 'NNSLR_BRAIN_BALANCE': '0',
+                     'NNSLR_BRAIN_STAND': '0'}
+        time.sleep(1.1)  # a job's log is named by its second
+        status, _, data = server.request('POST', '/api/panel/run/train_brain', body={'picture': 'on', 'stand': 'off'})
+        assert status == 200, data
+        job = json_of(data)['id']
+        finished(panel, job)
+        assert 'epochs: 75' in full_log(panel, job)
         pipeline_panel = Panel(root / 'pipeline-case', repo=checkout)
         scanned(pipeline_panel.root)
         monkeypatch.setattr(pipeline_panel, 'activities', list)
-        pipeline = pipeline_panel.start_pipeline({'steps': [{'action': 'train_brain', 'options': choices}]}, 'admin')
-        assert pipeline['steps'][0]['options'] == choices
+        train_settings.save(pipeline_panel.root, {'training': 'train_brain', 'values': {'epochs': 75}}, 'admin')
+        pipeline_choices = {**choices, 'stand': 'off', 'epochs': '80'}
+        pipeline = pipeline_panel.start_pipeline({'steps': [{'action': 'train_brain', 'options': pipeline_choices}]}, 'admin')
+        assert pipeline['steps'][0]['options'] == pipeline_choices
         job = pipeline['steps'][0]['job']
         finished(pipeline_panel, job)
-        assert 'situation options: 0 last 1' in full_log(pipeline_panel, job)
-        assert 'stand still: 1' in full_log(pipeline_panel, job)
+        assert 'situation options: 1 last 1' in full_log(pipeline_panel, job)
+        assert 'stand still: 0' in full_log(pipeline_panel, job)
+        assert 'epochs: 80' in full_log(pipeline_panel, job)
+        with pytest.raises(PanelError, match='always uses the picture'):
+            pipeline_panel.start_pipeline({'steps': [{'action': 'train_brain', 'options': {'picture': 'off'}}]}, 'admin')
         with pytest.raises(PanelError, match='options of a training are strings'):
             pipeline_panel.start_pipeline({'steps': [{'action': 'train_brain', 'options': {'keep': None}}]}, 'admin')
-        with pytest.raises(PanelError, match='Picture, balance and Stand still'):
+        with pytest.raises(PanelError, match='Balance and Stand still'):
             pipeline_panel.start_pipeline({'steps': [{'action': 'train_brain', 'options': {'keep': 'invalid'}}]}, 'admin')
     finally:
         server.close()

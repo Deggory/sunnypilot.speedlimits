@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +24,9 @@ SETTINGS_FILE = Path('models') / 'train-settings.json'
 # The processes reading the frames when none is set: half the cores, 4 to 16, as the scripts compute it
 # (nnslr_tools.training.DEFAULT_WORKERS, without importing torch).
 DEFAULT_WORKERS = min(16, max(4, (os.cpu_count() or 8) // 2))
+BRAIN_EPOCHS = {'key': 'epochs', 'env': 'NNSLR_BRAIN_EPOCHS', 'label': 'Epochs',
+                'help': 'Passes over the drives for each seed, unless overridden for the run. Keep chooses which epoch is kept.',
+                'default': 40, 'min': 1, 'max': 200, 'step': 1, 'unit': 'epochs'}
 
 
 def _workers(help_text: str) -> dict:
@@ -90,9 +94,7 @@ TRAININGS = {
          'max': 200, 'step': 1, 'unit': 'epochs'},
     ), 'fixed': ()},
     'train_brain': {'label': 'Brain', 'script': 'scripts/run_brain.sh', 'settings': (
-        {'key': 'epochs', 'env': 'NNSLR_BRAIN_EPOCHS', 'label': 'Epochs',
-         'help': 'Passes over the drives, for each seed; the last epoch is kept.', 'default': 40, 'min': 1,
-         'max': 200, 'step': 1, 'unit': 'epochs'},
+         BRAIN_EPOCHS,
         {'key': 'sign_workers', 'env': 'NNSLR_SIGN_WORKERS', 'label': 'Processes reading the signs',
          'help': 'The processes reading the signs of the drives not read by today’s reader of the car, each with its '
                  'ffmpeg. Only the speed changes. Default: half the cores.',
@@ -129,6 +131,14 @@ def _number(setting: dict, value) -> float | int:
             raise SettingsError(f'{setting["key"]} is a whole number.')
         return int(value)
     return float(value)
+
+
+def brain_epochs_for_run(value: object) -> str:
+    """Validate the panel's per-run override against the same limits as the saved setting."""
+    bounds = f'{BRAIN_EPOCHS["min"]} to {BRAIN_EPOCHS["max"]}'
+    if not isinstance(value, str) or not re.fullmatch(rf'[0-9]{{1,{len(str(BRAIN_EPOCHS["max"]))}}}', value):
+        raise SettingsError(f'epochs must be a whole number from {bounds}.')
+    return str(_number(BRAIN_EPOCHS, int(value)))
 
 
 def _stored(root: Path) -> dict:

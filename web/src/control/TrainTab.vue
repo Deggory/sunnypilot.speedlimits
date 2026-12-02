@@ -14,7 +14,7 @@ import {computed, ref, shallowRef, toRef, watch} from 'vue';
 import {api, messageOf} from '../common/api';
 import {isoWhen, plural, thousands} from '../common/format';
 import type {ActionName, ActionOptions, ActionState, Activity, BrainLabels, CutterFamilies, Job, JobProgress as Progress,
-  ModelRole, ModelVersion, PanelStatus, PipelineAction, TrainingStart, TrainSettingsAction} from '../common/panel-types';
+  ModelRole, ModelVersion, PanelStatus, PipelineAction, TrainingStart, TrainSettingsAction, TrainSettingsPayload} from '../common/panel-types';
 import ActionList from './ActionList.vue';
 import {useBrainChoices} from './brain-choices';
 import BrainChoices from './BrainChoices.vue';
@@ -177,6 +177,9 @@ const gpuTip = computed(() => twoGpusTip(props.status?.system));
 /** What the brain learns (brain-choices.ts), the same in its section and in the pipeline; the picture as the brain it
  * goes on from sees it, once that one is chosen, and the other picture chosen moves the start to a brain that sees it so. */
 const brainChoices = useBrainChoices();
+function showSavedEpochs(value: TrainSettingsPayload): void {
+  brainChoices.savedEpochs = value.trainings.train_brain?.settings.find((setting) => setting.key === 'epochs')?.value ?? null;
+}
 watch(() => starts.brain.version?.id, () => {
   const version = starts.brain.version;
   if (version?.role === 'brain' && version.pool) brainChoices.pool = version.pool;
@@ -189,9 +192,14 @@ const BRAIN_ACTIONS = computed((): [ActionName, string][] => {
   const one = brainChoices.seeds === 'one';
   return [['train_brain', (one ? 'Seed 0 of the brain' : 'Three seeds of the brain') + brainChoices.words
     + starts.brain.words + signNetworks.words
-    + (one ? ', about 3 minutes on the GPU' : ', one after the other, about 3 minutes each on the GPU')
+     + (one ? ', on the GPU' : ', one after the other on the GPU')
     + ', after reading the signs of the drives as the car does '
     + '(every sign read, of another road too). Then you ' + (one ? 'find it' : 'choose one') + ' in Models and Publish it.']];
+});
+const brainActions = computed(() => {
+  const actions = props.status?.actions ?? null;
+  if (actions === null || !brainChoices.invalid) return actions;
+  return {...actions, train_brain: {...actions.train_brain, allowed: false, reason: brainChoices.invalid}};
 });
 /** The classifier's choices (classifier-choices.ts), the same in its section and in the pipeline. */
 const choices = useClassifierChoices(toRef(props, 'status'), versionsOf);
@@ -207,6 +215,14 @@ const classifierActions = computed(() => {
 });
 const activities = computed(() => terminalActivities(props.status, ['train']));
 const sectionActivities = computed(() => activitiesFor(section.value));
+// Pipeline does not mount the Settings card, so fetch its saved number of epochs here.
+watch(section, (value) => {
+  if (value === 'pipeline') {
+    void api<TrainSettingsPayload>('/api/panel/train-settings').then(showSavedEpochs).catch(() => {
+      brainChoices.savedEpochs = null;
+    });
+  }
+}, {immediate: true});
 /** The curves of a training: while it runs (a placeholder before the first epoch), or of the last one if it has any. */
 const charted = computed((): {progress: Progress; running: boolean} | null => {
   // A training started from a terminal: the server reads its progress from data/logs/train-<run>.log.
@@ -363,7 +379,7 @@ const numbers = computed(() => {
         <NetworkStartPicker :start="starts.brain" id="train-brain-start"/>
         <BrainChoices :choices="brainChoices" id="train-brain" :runs="brainLabels?.same_drives ?? []"/>
         <SignNetworksPicker :choice="signNetworks" id="train-brain"/>
-        <ActionList :items="BRAIN_ACTIONS" :actions="status?.actions ?? null" :tip="gpuTip"
+        <ActionList :items="BRAIN_ACTIONS" :actions="brainActions" :tip="gpuTip"
                     @run="(name, state) => emit('run', name, state, undefined, {...brainChoices.option, ...starts.brain.option, ...signNetworks.option})"/>
         <p v-if="brainLabels?.training" class="latest-none" id="train-brain-marked">It learns every dashcam drive, each whole:
           <strong>{{ plural(brainLabels.training.drives, 'drive') }}</strong>,
@@ -405,7 +421,7 @@ const numbers = computed(() => {
     </div>
     <!-- The settings of the next training of this network, also while one runs (it keeps its own). -->
     <TrainSettingsSection v-if="settingsAction" :training="settingsAction"
-                          :running="job?.state === 'running' || sectionActivities.length > 0"/>
+                          :running="job?.state === 'running' || sectionActivities.length > 0" @loaded="showSavedEpochs"/>
 
     <!-- The latest version in one row, a link to Models: its versions there, opened on this one, to compare and to
          choose (the choice is made only there). -->

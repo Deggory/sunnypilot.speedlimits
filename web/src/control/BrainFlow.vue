@@ -13,7 +13,6 @@ import type {BrainChoice} from './brain-choices';
 import {BRAIN_GROUPS, BRAIN_OUT, BRAIN_OUTPUTS, BRAIN_PICTURE, type BrainFact} from './brain-card';
 
 const props = defineProps<{choices: BrainChoice}>();
-const withPicture = computed(() => props.choices.picture === 'on');
 const learns = computed(() => ({works: props.choices.works === 'on', road: props.choices.road === 'on',
   types: props.choices.types === 'on', map: props.choices.map === 'on',
   applicability: props.choices.applicability === 'on'}));
@@ -47,10 +46,10 @@ const inputs = computed<Block[]>(() => [
 ]);
 const memory: Block = {id: 'memory', title: 'GRU memory', sub: 'one step every ¼ s', kind: 'net', facts: [BRAIN_PICTURE[1]!],
   note: 'The image features and every other input go into it at each step; every output reads its state.'};
-const outputs: Block[] = [
-  {id: 'speed', title: 'Speed to hold', sub: '1–200 km/h', kind: 'car', facts: [BRAIN_OUTPUTS[0]!],
-    note: 'All the car reads of the brain: it lowers this speed itself before a sign. No next limit and no metres to it.'},
-];
+const speed = computed<Block>(() => ({id: 'speed', title: 'Speed to hold',
+  sub: props.choices.stand === 'on' ? '0–200 km/h' : '1–200 km/h', kind: 'car', facts: [BRAIN_OUTPUTS[0]!],
+  note: 'The brain lowers this speed itself before a sign. No next limit and no metres to it.'
+    + (props.choices.stand === 'on' ? ' A prediction of 0 km/h is logged in shadow mode; it does not command a stop.' : '')}));
 /** The outputs only the training has, by its switches: each teaches the shared weights through its own loss and is dropped
  * from the file the car gets (brain_export). source: where its correct labels come from. */
 const extras = computed<(Block & {source: string; map: boolean})[]>(() => [
@@ -69,8 +68,7 @@ const extras = computed<(Block & {source: string; map: boolean})[]>(() => [
 ].filter((extra) => extra.on).map((extra) => ({id: extra.id, title: extra.title, sub: extra.sub, kind: 'train' as Kind,
   source: extra.source, map: extra.map === true, facts: [{name: extra.title, what: extra.what}],
   note: 'Only in training: its error updates the shared weights, then it is dropped from the car’s file.'})));
-const blocks = computed(() => [...(withPicture.value ? [camera, features] : []), ...inputs.value, memory, ...outputs,
-  ...extras.value]);
+const blocks = computed(() => [camera, features, ...inputs.value, memory, speed.value, ...extras.value]);
 const out = computed(() => BRAIN_OUT.filter((reason) => learns.value.types || reason.name !== 'no_road_type'));
 
 // -- the detail of a block: a tap (or click) keeps it open under the flow, a second tap or Esc closes it ------------------
@@ -99,7 +97,7 @@ function draw(): void {
   if (!element) return;
   const origin = element.getBoundingClientRect();
   size.value = {w: element.clientWidth, h: element.clientHeight};
-  const rows = [...(withPicture.value ? ['features'] : []), ...inputs.value.map((block) => block.id)].map((id) => box(id, origin));
+  const rows = ['features', ...inputs.value.map((block) => block.id)].map((id) => box(id, origin));
   const gru = box('memory', origin);
   if (rows.some((row) => !row) || !gru) return;
   const rail = size.value.w - 9;
@@ -126,7 +124,7 @@ function draw(): void {
 }
 
 let observer: ResizeObserver | null = null;
-watch([inputs, withPicture], () => { void nextTick(draw); });
+watch([inputs, extras], () => { void nextTick(draw); });
 watch(shown, () => { void nextTick(draw); });
 onMounted(() => {
   void nextTick(draw);
@@ -146,7 +144,7 @@ onBeforeUnmount(() => {
     <p class="bf-legend">
       <span class="bf-key bf-key-input">Input</span>
       <span class="bf-key bf-key-net">The network</span>
-      <span class="bf-key bf-key-car">{{ withPicture ? 'Output on the car' : 'Offline comparison' }}</span>
+      <span class="bf-key bf-key-car">Output on the car</span>
       <span class="bf-key bf-key-train">Output only in training</span>
       <span class="bf-hint">Tap a block for what it is.</span>
     </p>
@@ -164,7 +162,7 @@ onBeforeUnmount(() => {
       </svg>
       <h4 class="bd-head">Inputs · 4 times a second</h4>
       <div class="bd-ins">
-        <div v-if="withPicture" class="bd-row">
+        <div class="bd-row">
           <button v-for="(block, index) in [camera, features]" :key="block.id" type="button" class="bf-block"
             :class="['bf-' + block.kind, {on: pinned === block.id}, index ? 'bd-after' : '']" :data-block="block.id"
             :aria-expanded="pinned === block.id" @click="pin(block)">
@@ -187,11 +185,11 @@ onBeforeUnmount(() => {
       <div class="bd-outs">
         <div class="bd-side">
           <section class="bd-group bd-group-car" data-block="group-car">
-            <h5>{{ withPicture ? 'On the car' : 'Offline comparison' }} · {{ plural(outputs.length, 'output') }}</h5>
-            <button v-for="block in outputs" :key="block.id" type="button" class="bf-block bf-car" :class="{on: pinned === block.id}"
-              :data-block="block.id" :aria-expanded="pinned === block.id" @click="pin(block)">
-              <span class="bf-title">{{ block.title }}</span>
-              <span class="bf-sub">{{ block.sub }}</span>
+            <h5>On the car · 1 output</h5>
+            <button type="button" class="bf-block bf-car" :class="{on: pinned === speed.id}"
+              :data-block="speed.id" :aria-expanded="pinned === speed.id" @click="pin(speed)">
+              <span class="bf-title">{{ speed.title }}</span>
+              <span class="bf-sub">{{ speed.sub }}</span>
             </button>
           </section>
           <div class="bd-labels" data-block="labels-car">

@@ -11,6 +11,7 @@ import type {TrainSetting, TrainSettingsAction, TrainSettingsPayload} from '../c
 import {toast} from '../composables/toast';
 
 const props = defineProps<{training: TrainSettingsAction; running: boolean}>();
+const emit = defineEmits<{loaded: [value: TrainSettingsPayload]}>();
 const payload = shallowRef<TrainSettingsPayload | null>(null);
 const error = ref('');
 const saving = ref(false);
@@ -36,6 +37,7 @@ function fill(value: TrainSettingsPayload): void {
   for (const [action, training] of Object.entries(value.trainings)) {
     for (const setting of training.settings) draft[action + '.' + setting.key] = String(setting.value);
   }
+  emit('loaded', value);
 }
 async function refresh(): Promise<void> {
   try {
