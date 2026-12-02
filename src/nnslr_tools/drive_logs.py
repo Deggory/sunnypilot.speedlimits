@@ -41,10 +41,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import shutil
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-from nnslr_tools.drive_extract import (EXTRACT_VERSION, MOTION_KEY, MOTION_VERSION, SIGN_DIST_EXACT, SIGN_DIST_VERSION,
+from nnslr_tools.drive_extract import (COMMIT, SCHEMA_KEY, EXTRACT_VERSION, MOTION_KEY, MOTION_VERSION, SIGN_DIST_EXACT, SIGN_DIST_VERSION,
                                       SMART_KEY, SMART_VERSION, STANDSTILL_KEY, STANDSTILL_VERSION)
 
 ROUTE = re.compile(r'[0-9a-f]{8}--[0-9a-f]{10}')
@@ -79,6 +81,19 @@ SCHEMA_FILES = (
      'b4a6502704b0315b8277fb7fe125c9780ec3aae47d4ba3dfa9b3d665160b545a'),
 )
 SCHEMA_ENV = 'NNSLR_DRIVE_SCHEMA'
+# The cereal of the build that wrote a log (#162): its files at the build's commit, the full commit being their pin.
+# Every build the car and the other cars have run is a commit of cristianku/openpilot (psa-torque-sunny-testing,
+# smartspeed); initData.gitRemote is not trusted.
+BUILD_REPO = 'cristianku/openpilot'
+BUILD_FILES = ('log.capnp', 'custom.capnp', 'deprecated.capnp', 'include/c++.capnp')
+# Builds whose extracts were read with the pinned schema while their slot of speedVisionSP (@136 there) held another
+# service: d175ddc (gpsLocationSP @136, speedVisionSP @137) and the navigation builds (personal-nav-aeb, nav-port-rebase).
+# An extract of theirs without meta.schema is read again (stale_extract).
+MISREAD_BUILDS = frozenset((
+    'd175ddc235134426a61680ef06c2ed47fa3270b9', '16b30c4eca960834636084c6b87e57b41968e93c',
+    '2bbdea28144b1a74b3c146c8e11268367f379cd3', '3f8e615fcaf0484f4b2e1593db8366aa19dcd340',
+    'd5d0f968438b88c8228800bfd14e17c5b0c00de9',
+))
 # Video frames a second of the comma's road camera (drive_video.FPS).
 FPS = 20
 # How much two consecutive minutes of a log may overlap (the logger's hand-over takes a few tens of ms).
@@ -125,6 +140,56 @@ def schema_dir(fetch=None) -> Path:
         part = path.with_name(path.name + '.part')
         part.write_bytes(data)
         part.replace(path)
+    return folder
+
+
+def builds_dir() -> Path:
+    return Path.home() / '.cache' / 'comma-fetch-log' / 'builds'
+
+
+def _download(url: str) -> bytes:
+    return urllib.request.urlopen(url, timeout=60).read()
+
+
+def build_schema(commit: str, fetch=None) -> Path | None:
+    """The folder with the cereal of the build commit (BUILD_REPO at that commit, with the pinned car.capnp), downloaded
+    once into builds_dir()/<commit>; None when the commit is not a full one or its cereal is not on GitHub (a 404,
+    remembered as <commit>.missing: drive_extract reads such a log without speedVisionSP). Raises DriveLogError
+    ('schema_download') when GitHub cannot be reached: the scan fails and is tried again."""
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        return None
+    base = builds_dir()
+    folder, missing = base / commit, base / f'{commit}.missing'
+    if (folder / 'log.capnp').is_file():
+        return folder
+    if missing.is_file():
+        return None
+    pinned = schema_dir(fetch)
+    fetch = fetch or _download
+    files = {}
+    for name in BUILD_FILES:
+        try:
+            files[name] = fetch(f'{_RAW}/{BUILD_REPO}/{commit}/openpilot/cereal/{name}')
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise DriveLogError('schema_download', f'the schema of build {commit[:9]} could not be downloaded '
+                                    f'({name}): {exc}', 503) from exc
+            base.mkdir(parents=True, exist_ok=True)
+            missing.touch()
+            return None
+        except OSError as exc:
+            raise DriveLogError('schema_download', f'the schema of build {commit[:9]} could not be downloaded ({name}): '
+                                f'{exc}', 503) from exc
+    base.mkdir(parents=True, exist_ok=True)
+    part = Path(tempfile.mkdtemp(prefix=f'.{commit}.', dir=base))
+    for name, data in files.items():
+        (part / name).parent.mkdir(parents=True, exist_ok=True)
+        (part / name).write_bytes(data)
+    shutil.copyfile(pinned / 'car.capnp', part / 'car.capnp')
+    try:
+        part.rename(folder)
+    except OSError:  # another reader wrote it first
+        shutil.rmtree(part, ignore_errors=True)
     return folder
 
 
@@ -298,6 +363,9 @@ def stale_extract(value: dict | None) -> bool:
         return False
     series = value.get('series') or {}
     meta = value.get('meta') or {}
+    if SCHEMA_KEY not in meta and ((meta.get('build') or {}).get('commit') in MISREAD_BUILDS
+                                   and (value.get('counts') or {}).get('speedVisionSP')):
+        return True
     motion = meta.get(MOTION_KEY)
     if not (type(motion) is int and motion >= MOTION_VERSION) and series.get('v_ego'):
         return True
@@ -320,15 +388,23 @@ def extract(root: Path, route: str, segment: int, sha256: str, path: str, *, sch
     if cached is not None and not stale_extract(cached):
         return cached
     folder = schema or schema_dir()
-    try:
-        answer = subprocess.run([sys.executable, '-m', 'nnslr_tools.drive_extract', str(folder), str(folder), path],
-                                capture_output=True, text=True, timeout=EXTRACT_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        raise DriveLogError('unreadable', 'reading the log took too long') from None
-    try:
-        value = json.loads(answer.stdout or '{}')
-    except ValueError:
-        value = {'error': (answer.stderr or 'no answer').strip()[-300:]}
+    # Each log with the cereal of its build (drive_extract, #162); NNSLR_DRIVE_SCHEMA reads every log with its folder.
+    by_build = [] if os.environ.get(SCHEMA_ENV) else [str(builds_dir())]
+    for _attempt in range(2):
+        try:
+            answer = subprocess.run([sys.executable, '-m', 'nnslr_tools.drive_extract', str(folder), str(folder), path,
+                                     *by_build], capture_output=True, text=True, timeout=EXTRACT_TIMEOUT, check=False)
+        except subprocess.TimeoutExpired:
+            raise DriveLogError('unreadable', 'reading the log took too long') from None
+        try:
+            value = json.loads(answer.stdout or '{}')
+        except ValueError:
+            value = {'error': (answer.stderr or 'no answer').strip()[-300:]}
+        if not value.get('need_build'):
+            break
+        build_schema(value['need_build'])
+    if value.get('need_build'):
+        raise DriveLogError('schema_download', f'the schema of build {str(value["need_build"])[:9]} is not there', 503)
     if answer.returncode != 0 or value.get('error') or 'series' not in value:
         raise DriveLogError('unreadable', value.get('error') or (answer.stderr or 'unreadable log').strip()[-300:])
     target = extract_path(root, route, segment, sha256)

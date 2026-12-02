@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import math
 import random
 import statistics
 
@@ -118,14 +119,14 @@ class Step:
 
 def _limit(value) -> int | None:
     """A limit of the logs in whole km/h; None when it is missing or 0 (not sure)."""
-    if value is None:
+    if value is None or not math.isfinite(float(value)):
         return None
     number = round(float(value))
     return number if number > 0 else None
 
 
 def _set_speed(value) -> int | None:
-    if value is None or value <= 0 or value >= NO_SET_SPEED:
+    if value is None or not math.isfinite(float(value)) or value <= 0 or value >= NO_SET_SPEED:
         return None
     return round(float(value))
 

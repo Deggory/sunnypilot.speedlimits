@@ -1,6 +1,6 @@
 """One comma log (rlog or qlog) of one segment as the compact time series the server reads (nnslr_tools.drive_logs).
 
-    python -m nnslr_tools.drive_extract <cereal dir> <car.capnp dir> <log file>
+    python -m nnslr_tools.drive_extract <cereal dir> <car.capnp dir> <log file> [<builds dir>]
 
 prints one JSON object. It runs in a child process, so a log pycapnp cannot read never stops the site. It only reads
 the log: no network, no GPU, no neural network. Every time is the message's logMonoTime (ns, the comma's monotonic
@@ -25,13 +25,21 @@ clock, which runs on across the segments of a drive); the civil time of the GPS 
   extract has what the comma's word SMART is drawn by (sl_mode, the SpeedLimitMode param of initData, and
   sla_enabled, sla_v_target, mads_enabled); an extract without it that holds longitudinalPlanSP is read again.
 
-The schema is the one of the runtime branch (drive_logs.schema_dir): speedVisionSP, longitudinalPlanSP.speedLimit
-and liveMapDataSP are sunnypilot's (cereal/custom.capnp). A field the schema or an older log lacks reads as None.
+The schema: with a builds dir, the cereal of the build that wrote the log (initData.gitCommit, its folder <builds
+dir>/<commit>, which drive_logs.build_schema downloads): speedVisionSP is ours and its slot of Event moves when the car's
+branch takes sunnypilot's new services (25 Nov 2026: gpsLocationSP took @136, speedVisionSP went to @137, #162). A build
+whose cereal is not on GitHub (<builds dir>/<commit>.missing) is read with the given schema without speedVisionSP: its
+slot may hold another service there. A build not fetched yet: the answer is {"need_build": commit}. Without a builds
+dir (NNSLR_DRIVE_SCHEMA, the tests) the given schema is read as it is. meta.schema says which (SCHEMA_KEY).
+longitudinalPlanSP.speedLimit and liveMapDataSP are sunnypilot's (cereal/custom.capnp). A field the schema or an older
+log lacks reads as None.
 """
 from __future__ import annotations
 
 import bz2
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -150,6 +158,12 @@ SMART_VERSION = 1
 # carState is read again (drive_logs.stale_extract), and a brain refuses a drive whose extracts lack it (brain_targets).
 STANDSTILL_KEY = 'standstill'
 STANDSTILL_VERSION = 1
+# The key of meta that says which cereal read the log (#162): {'commit': the build's, 'source': 'build' (its own
+# cereal), 'no_build' (not on GitHub: the given schema, speedVisionSP not read) or 'given' (NNSLR_DRIVE_SCHEMA)}. An
+# extract without it from a build whose speedVisionSP slot the pinned schema misread is read again
+# (drive_logs.stale_extract).
+SCHEMA_KEY = 'schema'
+COMMIT = re.compile(r'[0-9a-f]{40}')
 
 
 def _get(obj, path: str):
@@ -172,13 +186,12 @@ def _value(raw, kind: str, scale: float, exact: bool = False):
         value = float(raw) * scale
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(value):  # NaN or inf: not a reading (JSON has no NaN)
+        return None
     return value if exact else round(value, 2)
 
 
-def _messages(path: Path, cereal: Path, car: Path):
-    import capnp
-    capnp.remove_import_hook()
-    schema = capnp.load(str(cereal / 'log.capnp'), imports=[str(cereal), str(car)])
+def _read(path: Path) -> bytes:
     if path.name.endswith('.zst'):
         import zstandard
         with path.open('rb') as compressed:
@@ -191,7 +204,31 @@ def _messages(path: Path, cereal: Path, car: Path):
         data = path.read_bytes()
     if not data:
         raise ValueError('empty log')
-    yield from schema.Event.read_multiple_bytes(data)
+    return data
+
+
+def _messages(path: Path, cereal: Path, car: Path, data: bytes | None = None):
+    import capnp
+    capnp.remove_import_hook()
+    # A parser of its own: the build's cereal and the given one have the same file ids (build_commit reads with one,
+    # extract with the other, in the same process).
+    schema = capnp.SchemaParser().load(str(cereal / 'log.capnp'), imports=[str(cereal), str(car)])
+    yield from schema.Event.read_multiple_bytes(data if data is not None else _read(path))
+
+
+def build_commit(data: bytes, cereal: Path, car: Path) -> str | None:
+    """The git commit of the build that wrote the log (its initData, the first message; its slot never moves), when it
+    is a full one: None otherwise."""
+    for index, message in enumerate(_messages(Path(), cereal, car, data)):
+        try:
+            if message.which() == 'initData':
+                commit = str(_get(message.initData, 'gitCommit') or '').strip().lower()
+                return commit if COMMIT.fullmatch(commit) else None
+        except Exception:  # a service this schema does not know
+            pass
+        if index >= 200:
+            break
+    return None
 
 
 def _param(init, key: str) -> str | None:
@@ -227,7 +264,21 @@ def _events_of(which: str, payload) -> list[list]:
     return sorted(out)
 
 
-def extract(path: Path, cereal: Path, car: Path) -> dict:
+def extract(path: Path, cereal: Path, car: Path, builds: Path | None = None) -> dict:
+    data = _read(path)
+    vision = True
+    schema = {'commit': None, 'source': 'given'}
+    if builds is not None:
+        commit = build_commit(data, cereal, car)
+        folder = builds / commit if commit else None
+        if folder is not None and (folder / 'log.capnp').is_file():
+            cereal = car = folder
+            schema = {'commit': commit, 'source': 'build'}
+        elif folder is None or (builds / f'{commit}.missing').is_file():
+            vision = False
+            schema = {'commit': commit, 'source': 'no_build'}
+        else:
+            return {'need_build': commit}
     by_service: dict[str, list[tuple]] = {}
     for spec in SERIES:
         by_service.setdefault(spec[1], []).append(spec)
@@ -245,7 +296,7 @@ def extract(path: Path, cereal: Path, car: Path) -> dict:
     gps_service = None
     counts: dict[str, int] = {}
     meta: dict = {SIGN_DIST_EXACT: SIGN_DIST_VERSION, MOTION_KEY: MOTION_VERSION, SMART_KEY: SMART_VERSION,
-                  STANDSTILL_KEY: STANDSTILL_VERSION}
+                  STANDSTILL_KEY: STANDSTILL_VERSION, SCHEMA_KEY: schema}
     first = last = None
     total = 0
 
@@ -257,10 +308,12 @@ def extract(path: Path, cereal: Path, car: Path) -> dict:
         series[name].append([t, value])
         last_value[name] = value
 
-    for message in _messages(path, cereal, car):
+    for message in _messages(path, cereal, car, data):
         try:
             which = message.which()
         except Exception:  # a service this schema does not know
+            continue
+        if which == 'speedVisionSP' and not vision:
             continue
         t = int(message.logMonoTime)
         if which == 'initData':
@@ -352,11 +405,11 @@ def extract(path: Path, cereal: Path, car: Path) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4:
-        print('usage: python -m nnslr_tools.drive_extract <cereal dir> <car dir> <log>', file=sys.stderr)
+    if len(argv) not in (4, 5):
+        print('usage: python -m nnslr_tools.drive_extract <cereal dir> <car dir> <log> [<builds dir>]', file=sys.stderr)
         return 2
     try:
-        result = extract(Path(argv[3]), Path(argv[1]), Path(argv[2]))
+        result = extract(Path(argv[3]), Path(argv[1]), Path(argv[2]), Path(argv[4]) if len(argv) == 5 else None)
     except Exception as exc:  # reported to the parent as the reason the log is unreadable
         print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)[:300]}))
         return 1

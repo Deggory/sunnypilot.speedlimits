@@ -93,6 +93,19 @@ class DriveReviewError(ValueError):
         self.message = message
 
 
+def _alive(pid) -> bool:
+    """Whether a process of this machine runs with that id (None: a scan written before its owner was kept)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
@@ -154,9 +167,16 @@ class DriveReviewStore:
                     connection.execute('ROLLBACK')
                     raise RuntimeError(f'{self.path} has schema version {version}; this nnslr knows {SCHEMA_VERSION}')
                 connection.execute('INSERT OR IGNORE INTO schema_version (version) VALUES (?)', (SCHEMA_VERSION,))
-                # A scan the site was running when it stopped never ends: it is reported as interrupted.
-                connection.execute("UPDATE scans SET state = 'failed', error = 'interrupted: the site restarted', "
-                                   "finished_at = ? WHERE state IN ('queued', 'scanning')", (utc_now(),))
+                if 'owner_pid' not in {row[1] for row in connection.execute('PRAGMA table_info(scans)')}:
+                    connection.execute('ALTER TABLE scans ADD COLUMN owner_pid INTEGER')
+                # A scan whose process stopped (the site restarted, a command ended) never ends: it is reported as
+                # interrupted. One a process still runs is left alone: a command (nnslr sign-reads) or a second store
+                # of the site opens the database while the site scans (#162).
+                for route, owner in connection.execute(
+                        "SELECT route, owner_pid FROM scans WHERE state IN ('queued', 'scanning')").fetchall():
+                    if not _alive(owner):
+                        connection.execute("UPDATE scans SET state = 'failed', error = 'interrupted: the site "
+                                           "restarted', finished_at = ? WHERE route = ?", (utc_now(), route))
                 connection.execute('COMMIT')
             finally:
                 connection.close()
@@ -302,8 +322,9 @@ class DriveReviewStore:
                 self._queued.add(route)
                 # A drive being scanned now is scanned again after, with what was added meanwhile.
                 if route != self._running:
-                    self._run([("INSERT INTO scans (route, state, progress) VALUES (?, 'queued', 0) ON CONFLICT(route) "
-                                "DO UPDATE SET state = 'queued', progress = 0, error = NULL", (route,))])
+                    self._run([("INSERT INTO scans (route, state, progress, owner_pid) VALUES (?, 'queued', 0, ?) "
+                                "ON CONFLICT(route) DO UPDATE SET state = 'queued', progress = 0, error = NULL, "
+                                "owner_pid = excluded.owner_pid", (route, os.getpid()))])
                 self._queue.put(route)
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._work, name='drive-review-scan', daemon=True)
@@ -340,9 +361,9 @@ class DriveReviewStore:
         """Imports the drive's logs, reads the best log of each segment (cached), joins them and finds the episodes;
         records all of it. Returns the scan's state."""
         self.import_logs(route)
-        self._run([("INSERT INTO scans (route, state, progress, started_at) VALUES (?, 'scanning', 0, ?) "
+        self._run([("INSERT INTO scans (route, state, progress, started_at, owner_pid) VALUES (?, 'scanning', 0, ?, ?) "
                     "ON CONFLICT(route) DO UPDATE SET state = 'scanning', progress = 0, started_at = excluded.started_at,"
-                    " error = NULL", (route, utc_now()))])
+                    " error = NULL, owner_pid = excluded.owner_pid", (route, utc_now(), os.getpid()))])
         rows = self._rows('SELECT * FROM log_files WHERE route = ?', (route,))
         by_segment: dict[int, list] = {}
         for row in rows:
@@ -368,6 +389,8 @@ class DriveReviewStore:
                 try:
                     value = drive_logs.extract(self.root, route, segment, row['sha256'], row['path'], schema=schema)
                 except DriveLogError as exc:
+                    if exc.reason.startswith('schema'):
+                        raise  # the schema of the log's build could not be had: the scan fails and is tried again
                     self._run([("UPDATE log_files SET state = 'unreadable', error = ?, read_at = ?, extract_version = ? "
                                 "WHERE route = ? AND segment = ? AND kind = ? AND sha256 = ?",
                                 (exc.message[:300], utc_now(), EXTRACT_VERSION, route, segment, row['kind'],
