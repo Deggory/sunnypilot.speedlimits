@@ -4,7 +4,8 @@
 // switches that light up when on, the
 // picture's features as Mean or Grid, the number in force as a Bell or on its Class (#104), its seeds as Three or One, and
 // its drives (every dashcam drive or those of an
-// earlier brain run, runs: BrainLabels.same_drives; no choice while there is none).
+// earlier brain run, runs: BrainLabels.same_drives; no choice while there is none); at its end Save as default and All
+// to default (#161), shown only when they would change something.
 import {BALANCE_OPTIONS, KEEP_OPTIONS, NUMBER_PATH_OPTIONS, POOL_OPTIONS, SEEDS_OPTIONS, STAND_OPTIONS,
   type BrainChoice} from './brain-choices';
 import type {BrainRouteRun} from '../common/panel-types';
@@ -50,5 +51,11 @@ function flip(key: Switch): void {
         <option value="">Dashcam drives and reviewed interventions</option>
         <option v-for="run in runs" :key="run.run" :value="run.run">Same drives as {{ run.run }} ({{ run.drives }})</option>
       </select></label>
+    <!-- #161: the choices the page opens with, as the Settings below are kept for the next training. -->
+    <span v-if="choices.unsaved || choices.custom" class="bc-pick">
+      <button v-if="choices.unsaved" type="button" class="link-button" :id="id + '-save-default'" :disabled="choices.saving"
+              :title="'Open Train › Brain with these choices from now on. ' + choices.savedNote" @click="choices.saveDefault()">Save as default</button>
+      <button v-if="choices.custom" type="button" class="link-button" :id="id + '-all-default'" :disabled="choices.saving"
+              title="Back to the built-in choices, on screen and saved" @click="choices.allToDefault()">All to default</button></span>
   </div>
 </template>

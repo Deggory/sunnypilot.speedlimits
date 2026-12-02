@@ -8,6 +8,11 @@ of its log, panel._settings_of).
 Kept in ``models/train-settings.json`` of the data root: {"trainings": {action: {"values": {key: number}, "by",
 "at"}}}, only the values changed from the default. What the car needs (the cutter's band, grid, channels, fuse) is
 shown as fixed, never set here; nothing that only makes runs harder to compare, such as a seed, is a setting.
+
+The brain's choices (#161, 2 Dec 2026: Roadworks, Picture, Number, Keep, Stand still, Seeds, Drives…, BRAIN_CHOICES)
+are kept in the same record ({"choices": {key: word}, "choices_by", "choices_at"}, only those changed from the
+default): the page opens Train › Brain with them. They are not variables: a training still takes the choices on
+screen, sent with its button and checked by Panel._brain_choices.
 """
 from __future__ import annotations
 
@@ -33,6 +38,18 @@ def _workers(help_text: str) -> dict:
     return {'key': 'workers', 'env': 'NNSLR_NUM_WORKERS', 'label': 'Processes reading the frames',
             'help': help_text + ' Only the speed changes. Default: half the cores, 4 to 16.',
             'default': DEFAULT_WORKERS, 'min': 1, 'max': 32, 'step': 1, 'unit': 'workers'}
+
+
+_ON_OFF = ('on', 'off')
+# The brain's choices the page opens with (web/src/control/brain-choices.ts; the words of Panel._brain_choices):
+# key: (default, the words it can be). routes_from is the name of an earlier brain run, '' for every dashcam drive.
+BRAIN_CHOICES = {
+    'works': ('on', _ON_OFF), 'road': ('on', _ON_OFF), 'types': ('on', _ON_OFF), 'applicability': ('on', _ON_OFF),
+    'map': ('off', _ON_OFF), 'pool': ('grid', ('grid', 'mean')), 'number_path': ('bell', ('bell', 'class')),
+    'keep': ('best', ('best', 'last')), 'balance': ('off', _ON_OFF), 'stand': ('on', _ON_OFF),
+    'seeds': ('one', ('one', 'all')), 'routes_from': ('', None),
+}
+_RUN_NAME = re.compile(r'[0-9A-Za-z][0-9A-Za-z_.-]{0,99}')
 
 
 # By action of the panel: its label, its settings (key, the environment variable of its script, label, what it does,
@@ -102,7 +119,7 @@ TRAININGS = {
     ), 'fixed': (
         {'label': 'Picture', 'value': '256 × 144', 'help': 'One frame a second, as the car gives it.'},
         {'label': 'Memory', 'value': 'GRU, 128', 'help': 'What it keeps of the seconds before.'},
-    )},
+    ), 'choices': BRAIN_CHOICES},
 }
 
 
@@ -148,6 +165,30 @@ def _stored(root: Path) -> dict:
         return {}
     trainings = value.get('trainings') if isinstance(value, dict) else None
     return trainings if isinstance(trainings, dict) else {}
+
+
+def _choice(key: str, value) -> str:
+    default, words = BRAIN_CHOICES[key]
+    if not isinstance(value, str):
+        raise SettingsError(f'{key} is a word.')
+    if words is None:
+        if value and not _RUN_NAME.fullmatch(value):
+            raise SettingsError(f'{key} is the name of an earlier brain run, or empty.')
+    elif value not in words:
+        raise SettingsError(f'{key} is one of: {", ".join(words)}.')
+    return value
+
+
+def _choices(training: dict, stored) -> dict:
+    """Every choice of a training: the stored one when still valid, else its default; {} without choices."""
+    stored = stored if isinstance(stored, dict) else {}
+    found = {}
+    for key, (default, _) in training.get('choices', {}).items():
+        try:
+            found[key] = _choice(key, stored[key])
+        except (KeyError, SettingsError):
+            found[key] = default
+    return found
 
 
 def _record(root: Path, action: str) -> dict:
@@ -221,17 +262,58 @@ def view(root: Path) -> dict:
                          for setting in training['settings']],
             'fixed': [dict(item) for item in training['fixed']],
             'by': record.get('by'), 'at': record.get('at')}
+        if training.get('choices'):
+            trainings[action].update({
+                'choices': _choices(training, record.get('choices')),
+                'choice_defaults': {key: default for key, (default, _) in training['choices'].items()},
+                'choices_by': record.get('choices_by'), 'choices_at': record.get('choices_at')})
     return {'trainings': trainings}
+
+
+def _write(root: Path, action: str, record: dict) -> None:
+    trainings = _stored(root)
+    trainings = {**{name: item for name, item in trainings.items() if name in TRAININGS}, action: record}
+    atomic_write(Path(root) / SETTINGS_FILE,
+                 (json.dumps({'trainings': trainings}, indent=2) + '\n').encode('utf-8'))
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def save_choices(root: Path, action: str, choices, who: str) -> dict:
+    """{"training": action, "choices": {key: word}}: the choices the page opens with (a key left out keeps its word;
+    null: back to its default). Only those that differ from the default are kept; the settings stay as they are."""
+    training = _training(action)
+    if not training.get('choices'):
+        raise SettingsError(f'The {training["label"].lower()} has no choices.')
+    if not isinstance(choices, dict):
+        raise SettingsError('Send {"training": action, "choices": {choice: word}}.')
+    record = _record(root, action)
+    current = _choices(training, record.get('choices'))
+    for key, value in choices.items():
+        if key not in training['choices']:
+            raise SettingsError(f'{key} is not a choice of the {training["label"].lower()}.')
+        current[key] = training['choices'][key][0] if value is None else _choice(key, value)
+    changed = {key: value for key, value in current.items() if value != training['choices'][key][0]}
+    record = {**{key: value for key, value in record.items() if key not in ('choices', 'choices_by', 'choices_at')},
+              'choices': dict(sorted(changed.items())), 'choices_by': who, 'choices_at': _now()}
+    _write(root, action, record)
+    return record
 
 
 def save(root: Path, body: dict, who: str) -> dict:
     """{"training": action, "values": {key: number}}: the settings of one training changed (a key left out keeps its
-    value; null: back to its default). Only the values that differ from the default are kept."""
+    value; null: back to its default). Only the values that differ from the default are kept. {"training": action,
+    "choices": {...}}: the brain's choices instead (save_choices)."""
+    if isinstance(body, dict) and set(body) == {'training', 'choices'}:
+        return save_choices(root, body['training'], body['choices'], who)
     if not isinstance(body, dict) or set(body) != {'training', 'values'} or not isinstance(body['values'], dict):
         raise SettingsError('Send {"training": action, "values": {setting: number}}.')
     action = body['training']
     training = _training(action)
-    stored = _record(root, action).get('values')
+    record = _record(root, action)
+    stored = record.get('values')
     current = dict(_resolve(training, stored if isinstance(stored, dict) else {})[0])
     # A same_as setting left at its default keeps following its setting.
     following = {setting['key'] for setting in training['settings'] if setting.get('same_as')
@@ -253,10 +335,8 @@ def save(root: Path, body: dict, who: str) -> dict:
             current[setting['key']] = current[setting['same_as']]
     defaults = _defaults(training, current)
     changed = {key: value for key, value in current.items() if value != defaults[key]}
-    trainings = _stored(root)
-    record = {'values': dict(sorted(changed.items())), 'by': who,
-              'at': datetime.now().astimezone().isoformat(timespec='seconds')}
-    trainings = {**{name: item for name, item in trainings.items() if name in TRAININGS}, action: record}
-    atomic_write(Path(root) / SETTINGS_FILE,
-                 (json.dumps({'trainings': trainings}, indent=2) + '\n').encode('utf-8'))
+    # The brain's choices saved before stay as they are.
+    record = {**{key: value for key, value in record.items() if key in ('choices', 'choices_by', 'choices_at')},
+              'values': dict(sorted(changed.items())), 'by': who, 'at': _now()}
+    _write(root, action, record)
     return record

@@ -3137,7 +3137,8 @@ class Panel:
 
     def save_train_settings(self, body, who: str) -> dict:
         """Train › Settings: {"training": action, "values": {setting: number or null}} saved for the next training
-        of that kind; a read-only panel refuses it, as it refuses the actions."""
+        of that kind, or the brain's choices the page opens with ({"training": "train_brain", "choices": {choice: word
+        or null}}, #161); a read-only panel refuses it, as it refuses the actions."""
         from nnslr_tools import train_settings
         if not self.actions_enabled or not self.available():
             raise PanelError(403, 'actions_disabled', 'The panel is read-only on this server.')
@@ -3145,8 +3146,9 @@ class Panel:
             record = train_settings.save(self.root, body, who)
         except train_settings.SettingsError as exc:
             raise PanelError(400, 'invalid_settings', str(exc)) from None
-        print(f'Panel: {train_settings.TRAININGS[body["training"]]["label"].lower()} training settings '
-              f'{record["values"] or "all default"} ({who!r})', flush=True)
+        part = 'choices' if 'choices' in body else 'values'
+        print(f'Panel: {train_settings.TRAININGS[body["training"]]["label"].lower()} training {part} '
+              f'{record[part] or "all default"} ({who!r})', flush=True)
         return self.train_settings()
 
     # -- Train › Pipeline -----------------------------------------------------------------------

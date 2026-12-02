@@ -1931,6 +1931,12 @@ export interface TrainSettings {
   fixed: TrainFixed[];
   by: string | null;
   at: string | null;
+  /** The brain's choices the page opens with (train_settings.BRAIN_CHOICES, #161): only train_brain has them; missing
+   * from a server older than 2 Dec 2026. */
+  choices?: Record<string, string>;
+  choice_defaults?: Record<string, string>;
+  choices_by?: string | null;
+  choices_at?: string | null;
 }
 /** GET/POST /api/panel/train-settings */
 export interface TrainSettingsPayload {

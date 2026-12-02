@@ -2100,7 +2100,8 @@ def make_handler(app: ReviewApp):
             chosen = path == '/api/panel/proposer'
             # The settings of the comma's vision limit ({"values": {setting: number or null}}).
             settings = path == '/api/panel/car-settings'
-            # The settings of a training of Train ({"training": action, "values": {setting: number or null}}).
+            # The settings of a training of Train ({"training": action, "values": {setting: number or null}}), or the
+            # brain's choices the page opens with ({"training": "train_brain", "choices": {choice: word or null}}).
             trainings = path == '/api/panel/train-settings'
             # Train › Pipeline: our networks one after the other ({"steps": [{"action", "options"}]}), or /stop: the
             # next ones do not start.

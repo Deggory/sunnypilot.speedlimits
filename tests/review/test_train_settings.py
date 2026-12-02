@@ -113,6 +113,55 @@ def test_the_settings_of_usernet_saved_before_are_left_aside(tmp_path):
     assert set(stored) == {'train_classifier', 'train_decider'} and stored['train_classifier']['values'] == {'batch': 8}
 
 
+def test_the_brain_choices_saved_as_the_page_s_defaults(tmp_path):
+    """#161: the brain's choices the page opens with, kept beside its settings; never variables of the script."""
+    brain = train_settings.view(tmp_path)['trainings']['train_brain']
+    assert brain['choices'] == brain['choice_defaults'] == {
+        'works': 'on', 'road': 'on', 'types': 'on', 'applicability': 'on', 'map': 'off', 'pool': 'grid',
+        'number_path': 'bell', 'keep': 'best', 'balance': 'off', 'stand': 'on', 'seeds': 'one', 'routes_from': ''}
+    assert brain['choices_by'] is None
+    assert 'choices' not in train_settings.view(tmp_path)['trainings']['train_cutter']
+    train_settings.save(tmp_path, {'training': 'train_brain', 'values': {'epochs': 60}}, 'c')
+    record = train_settings.save(tmp_path, {'training': 'train_brain', 'choices': {
+        'stand': 'off', 'seeds': 'all', 'keep': 'best', 'routes_from': '2026-12-02_1227-brain'}}, 'cristian')
+    assert record['choices'] == {'routes_from': '2026-12-02_1227-brain', 'seeds': 'all', 'stand': 'off'}
+    assert record['choices_by'] == 'cristian' and record['values'] == {'epochs': 60} and record['by'] == 'c'
+    brain = train_settings.view(tmp_path)['trainings']['train_brain']
+    assert (brain['choices']['stand'], brain['choices']['seeds'], brain['choices']['keep']) == ('off', 'all', 'best')
+    assert brain['by'] == 'c' and brain['choices_by'] == 'cristian'
+    # Only the settings are variables of the script.
+    assert train_settings.environment(tmp_path, 'train_brain') == {'NNSLR_BRAIN_EPOCHS': '60'}
+    # Saving the settings keeps the choices; null brings a choice back to its default.
+    train_settings.save(tmp_path, {'training': 'train_brain', 'values': {'epochs': None}}, 'c')
+    assert train_settings.view(tmp_path)['trainings']['train_brain']['choices']['stand'] == 'off'
+    train_settings.save(tmp_path, {'training': 'train_brain', 'choices': {'stand': None, 'routes_from': ''}}, 'c')
+    stored = json.loads((tmp_path / train_settings.SETTINGS_FILE).read_text())['trainings']['train_brain']
+    assert stored['choices'] == {'seeds': 'all'} and stored['values'] == {}
+
+
+def test_a_choice_spoiled_in_the_file_is_the_default(tmp_path):
+    path = tmp_path / train_settings.SETTINGS_FILE
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'trainings': {'train_brain': {'choices': {'stand': 'maybe', 'pool': 'mean',
+                                                                          'routes_from': '../x', 'users': 'on'}}}}))
+    choices = train_settings.view(tmp_path)['trainings']['train_brain']['choices']
+    assert (choices['stand'], choices['pool'], choices['routes_from']) == ('on', 'mean', '') and 'users' not in choices
+
+
+@pytest.mark.parametrize('body', [
+    {'training': 'train_brain', 'choices': {'stand': 'maybe'}}, {'training': 'train_brain', 'choices': {'pool': 1}},
+    {'training': 'train_brain', 'choices': {'seeds': 'three'}}, {'training': 'train_brain', 'choices': {'users': 'off'}},
+    {'training': 'train_brain', 'choices': {'routes_from': '../runs'}}, {'training': 'train_brain', 'choices': []},
+    {'training': 'train_brain', 'choices': {'picture': 'on'}},
+    {'training': 'train_cutter', 'choices': {'stand': 'on'}}, {'training': 'train', 'choices': {}},
+    {'training': 'train_brain', 'choices': {}, 'values': {}},
+])
+def test_a_wrong_choice_is_refused_and_nothing_is_written(tmp_path, body):
+    with pytest.raises(train_settings.SettingsError):
+        train_settings.save(tmp_path, body, 'cristian')
+    assert not (tmp_path / train_settings.SETTINGS_FILE).exists()
+
+
 def _script_default(script: str, env: str) -> str:
     match = re.search(r'"\$\{' + env + r':-([^}]*)\}"', (REPO / script).read_text())
     assert match, f'{env} is not read by {script}'
@@ -187,6 +236,12 @@ def test_over_http(tmp_path):
         assert {item['key']: item['value'] for item in view['trainings']['train_decider']['settings']}['epochs'] == 80
         status, _, data = server.request('POST', '/api/panel/train-settings',
                                          body={'training': 'train_decider', 'values': {'epochs': 900}})
+        assert status == 400 and json_of(data)['error'] == 'invalid_settings'
+        status, _, data = server.request('POST', '/api/panel/train-settings',
+                                         body={'training': 'train_brain', 'choices': {'stand': 'off'}})
+        assert status == 200 and json_of(data)['trainings']['train_brain']['choices']['stand'] == 'off'
+        status, _, data = server.request('POST', '/api/panel/train-settings',
+                                         body={'training': 'train_brain', 'choices': {'stand': 'yes'}})
         assert status == 400 and json_of(data)['error'] == 'invalid_settings'
         server.app.panel.actions_enabled = False
         status, _, data = server.request('POST', '/api/panel/train-settings',

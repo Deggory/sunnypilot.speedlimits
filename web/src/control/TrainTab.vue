@@ -246,6 +246,10 @@ watch([section, () => jobFor('brain')?.state], async ([value]) => {
     brainLabels.value = {problem: messageOf(problem)};
   }
 }, {immediate: true});
+/** Drives saved as the same as a run no longer in the list (#161): every dashcam drive. */
+watch([() => brainLabels.value?.same_drives, () => brainChoices.routesFrom], ([runs, from]) => {
+  if (runs && from && !runs.some((run) => run.run === from)) brainChoices.routesFrom = '';
+});
 /** The kinds of road of Speed review the brain learns from: the seconds to learn from on each and checked off it. */
 const brainRoads = computed(() => {
   const labels = brainLabels.value;

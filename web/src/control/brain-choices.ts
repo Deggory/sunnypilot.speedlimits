@@ -11,8 +11,13 @@
 // dashcam drive, or the same as an earlier brain run (routes_from, its routes.json). The driver's
 // inputs (the gas, the brake and the car's speed) are gone since 10 Nov 2026: the brain trained with them followed his speed.
 // Its road users head (12 to 17 Nov 2026) is gone too: the crossings are kinds of road marked in Speed review.
-import {computed, reactive, ref} from 'vue';
-import type {ActionOptions} from '../common/panel-types';
+// The page opens with the choices saved as defaults (#161, 2 Dec 2026: train_settings.BRAIN_CHOICES, beside the brain's
+// Settings); the training still takes the ones on screen.
+import {computed, reactive, ref, type Ref} from 'vue';
+import {api, messageOf, post} from '../common/api';
+import {isoWhen} from '../common/format';
+import type {ActionOptions, TrainSettingsPayload} from '../common/panel-types';
+import {toast} from '../composables/toast';
 
 export type OnOff = 'on' | 'off';
 export type BrainPool = 'mean' | 'grid';
@@ -53,6 +58,65 @@ export function useBrainChoices() {
   const applicability = ref<OnOff>('on');
   /** The earlier brain run whose drives it takes (BrainLabels.same_drives), '' for every dashcam drive. */
   const routesFrom = ref('');
+  /** Each choice by its key on the server (train_settings.BRAIN_CHOICES). */
+  const KEYS: Record<string, Ref<string>> = {works, road, types, applicability, map, pool, number_path: numberPath, keep,
+    balance, stand, seeds, routes_from: routesFrom};
+  /** The choices saved as defaults, the built-in ones, who saved them and when; whether this panel can save them. */
+  const saved = ref<Record<string, string> | null>(null);
+  const builtIn = ref<Record<string, string> | null>(null);
+  const savedBy = ref<string | null>(null);
+  const savedAt = ref<string | null>(null);
+  const canSave = ref(false);
+  const saving = ref(false);
+  const onScreen = (): Record<string, string> => Object.fromEntries(Object.entries(KEYS).map(([key, value]) => [key, value.value]));
+  const differs = (from: Record<string, string> | null): boolean =>
+    from !== null && Object.entries(onScreen()).some(([key, value]) => key in from && value !== from[key]);
+  /** The words of the server, on screen: only those saved apart from the built-in ones, so that nothing saved changes
+   * nothing (the picture's features follow the brain it goes on from, TrainTab). */
+  function open(choices: Record<string, string>, defaults: Record<string, string>): void {
+    for (const [key, value] of Object.entries(KEYS)) {
+      if (typeof choices[key] === 'string' && choices[key] !== defaults[key]) value.value = choices[key];
+    }
+  }
+  function take(payload: TrainSettingsPayload, opening: boolean): void {
+    const brain = payload.trainings.train_brain;
+    canSave.value = payload.can_edit;
+    if (!brain?.choices || !brain.choice_defaults) return;
+    saved.value = brain.choices;
+    builtIn.value = brain.choice_defaults;
+    savedBy.value = brain.choices_by ?? null;
+    savedAt.value = brain.choices_at ?? null;
+    if (opening) open(brain.choices, brain.choice_defaults);
+  }
+  void api<TrainSettingsPayload>('/api/panel/train-settings').then((payload) => take(payload, true), () => undefined);
+  async function store(choices: Record<string, string | null>, done: string): Promise<void> {
+    saving.value = true;
+    try {
+      take(await post<TrainSettingsPayload>('/api/panel/train-settings', {training: 'train_brain', choices}), false);
+      toast(done);
+    } catch (problem) {
+      toast(messageOf(problem), true);
+    } finally {
+      saving.value = false;
+    }
+  }
+  /** Save as default: the page opens with the choices on screen. */
+  function saveDefault(): void {
+    void store(onScreen(), 'Saved: Train › Brain opens with these choices');
+  }
+  /** All to default: the built-in choices, on screen and saved. */
+  function allToDefault(): void {
+    if (builtIn.value) for (const [key, value] of Object.entries(KEYS)) value.value = builtIn.value[key] ?? value.value;
+    void store(Object.fromEntries(Object.keys(KEYS).map((key) => [key, null])), 'Train › Brain opens with the built-in choices again');
+  }
+  /** Save as default shown when the choices on screen are not the saved ones; All to default when either is not the
+   * built-in ones. */
+  const unsaved = computed(() => canSave.value && differs(saved.value));
+  const custom = computed(() => canSave.value && builtIn.value !== null
+    && (differs(builtIn.value) || Object.entries(saved.value ?? {}).some(([key, value]) => value !== builtIn.value![key])));
+  const savedNote = computed(() => savedAt.value
+    ? 'The choices Train › Brain opens with, saved ' + isoWhen(savedAt.value) + (savedBy.value ? ' by ' + savedBy.value : '') + '.'
+    : 'Train › Brain opens with these choices.');
   /** The options of its training (ActionOptions.works, road, types, pool, number_path; seeds only for seed 0 alone, the
    * three when not given). */
   const option = computed((): ActionOptions => ({works: works.value, road: road.value, types: types.value,
@@ -89,6 +153,7 @@ export function useBrainChoices() {
     + 'Off: it learns only while moving, as every brain before. The car shows such a brain’s status in shadow mode; '
     + 'Publish refuses it until the car’s code reads that 0.';
   return reactive({works, road, types, pool, numberPath, keep, balance, stand, seeds, epochs, savedEpochs, invalid,
-    map, applicability, routesFrom, option, words, note, numberNote, seedsNote, drivesNote, standNote});
+    map, applicability, routesFrom, option, words, note, numberNote, seedsNote, drivesNote, standNote, saving, unsaved,
+    custom, savedNote, saveDefault, allToDefault});
 }
 export type BrainChoice = ReturnType<typeof useBrainChoices>;
