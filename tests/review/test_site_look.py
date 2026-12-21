@@ -61,7 +61,7 @@ def test_every_page_has_the_shared_look_the_account_menu_and_its_script(served, 
                                          ('/nonexistent', 'Page not found')])
 def test_every_page_title_names_the_page_as_the_bar_does(served, path, title):
     page = served.request('GET', path)[2].decode()
-    assert f'<title>Speed limits · {title}</title>' in page
+    assert f'<title>Smart Speed · {title}</title>' in page
     # The connection state is in the bar of every page, empty while the site answers.
     assert '<span id="live-text"></span>' in page
 

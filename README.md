@@ -85,6 +85,8 @@ flowchart TD
 
 ### The rules on the car
 
+**USB backup.** On a build with [Back Up Drives to USB](docs/USB_BACKUP.md) enabled in sunnylink, the comma copies closed segments to one ext4 USB volume, including on the road. A full drive pauses the backup. No USB archive is rotated or formatted.
+
 How the readings become the limit (`SpeedLimitMemory` in `sunnypilot/speed_limits/vision.py`, branch `speed-limits` of cristianku/sunnypilot). The numbers are the defaults; the ones marked *setting* are kept in `data/models/car-settings.json` and travel with every publish (no longer shown on the site since 8 Nov 2026).
 
 **The brain.** A release with a brain (Models › Brain, then Publish) replaces everything below up to Speed Limit Assist: the network says the speed itself, and speedvisiond publishes it as the vision limit (`brain.py`, `speedLimitReason` "brain"). Smartspeed is the one choice in sunnylink and the resolver does not change; the map is never used. How often it steps, which speeds it can say and what it gets come from its contract (`brain.onnx.contract.json`, shown in Models › Brain), so the car follows the brain it was given:
@@ -149,6 +151,8 @@ Everything runs on the server. Most steps are a button on the site and also a sc
 ### 1. Get the drives
 
 On the site: the **comma** pill at the top right, then **Download new drives**. In a terminal: `helpers/fetch_comma_segments.sh`.
+
+Smart Speed merges the [USB archive](docs/USB_BACKUP.md) attached to the comma with internal storage by route and segment. It takes a complete internal copy first, then fills gaps from USB.
 
 It copies new drives from the comma over SSH. It drops trips shorter than five minutes, the first and last two minutes of each trip, and any minute in reverse gear; of a new trip those minutes come too, but only their pictures below 25 km/h are kept (a garage, a car park).
 

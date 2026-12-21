@@ -4,7 +4,7 @@ The comma is the address set in the comma panel of the site (``<data root>/web/c
 ssh host of helpers/fetch_comma_segments.sh: COMMA_HOST (default "comma", the Host of ~/.ssh/config), resolved once
 with ``ssh -G`` to its address and port. The panel's download gets the same address (--host). The check only opens a
 TCP connection to that port and closes it. When the comma answers, a login is tried too, every LOGIN_SECONDS: ssh with
-this server's key in batch mode, running ``true`` (nothing changes on the comma). The comma takes the public keys of
+this server's key in batch mode, reading the optional USB backup status. The comma takes the public keys of
 the GitHub user set in its Settings → Network → SSH Keys, so a refused key is fixed on GitHub (server_key). The time of
 the last login that worked is kept (``<data root>/web/comma-seen.json``): a comma that is only switched off is not
 offered the setup from zero again, the panel says when it was last connected. A thread
@@ -96,7 +96,7 @@ def set_address(root: Path, address: str) -> str | None:
     os.replace(temporary, path)
     with _lock:
         _address = None
-        _state.update(online=None, checked=None, login=None)
+        _state.update(online=None, checked=None, login=None, usb=None)
     return address or None
 
 
@@ -141,12 +141,16 @@ def _ssh_target() -> str:
 
 
 def _login() -> bool:
-    """Can this server log in to the comma with its key? (true is the only command run.)"""
+    """Older builds have no USB status file. Missing status is not a login failure."""
     try:
         result = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=accept-new',
-                                 _ssh_target(), 'true'], capture_output=True, timeout=15)
+                                 _ssh_target(), 'head -c 32 /dev/shm/smartspeed-usb 2>/dev/null || true'],
+                                capture_output=True, timeout=15)
     except (OSError, subprocess.SubprocessError):
         return False
+    usb = result.stdout.decode('ascii', errors='ignore').strip()
+    with _lock:
+        _state['usb'] = usb if usb in ('off', 'missing', 'copying', 'ready', 'full', 'unsupported', 'error') else None
     return result.returncode == 0
 
 
@@ -167,7 +171,7 @@ def _loop() -> None:
         login = _state.get('login')
         if not online:
             login = None
-        elif login is None or time.monotonic() - _login_at > LOGIN_SECONDS:
+        elif login is None or _state.get('usb') or time.monotonic() - _login_at > LOGIN_SECONDS:
             login, _login_at = _login(), time.monotonic()
             if login:
                 _remember_login(_root, datetime.now(timezone.utc).isoformat(timespec='seconds'))

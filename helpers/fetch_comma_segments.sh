@@ -55,8 +55,8 @@
 # Requires a Python log reader: Distill uses uv run python; speedlimits can use
 # its .venv with [log-reader], NNSLR_OPENPILOT_ROOT and NNSLR_OPENDBC_ROOT.
 # COMMA_FETCH_PYTHON can override the Python interpreter (speedlimits).
-# Already downloaded files are skipped without asking rsync (same size as on the comma, read with one
-# stat per drive), and every ssh/rsync goes through one shared ssh connection, so a run with nothing
+# Already downloaded files are skipped without asking rsync (same size in the merged internal and USB
+# inventory), and every ssh/rsync goes through one shared ssh connection, so a run with nothing
 # new takes seconds and it can be run after every drive.
 # A file cut off halfway (the wifi dropped, the job was stopped) never sits under its own name: rsync keeps
 # it in <segment>/.rsync.part/ and the next run goes on from there; a segment folder holding a *.part
@@ -85,6 +85,7 @@ set -euo pipefail
 
 COMMA_HOST="${COMMA_HOST:-comma}"
 REMOTE_DIR="/data/media/0/realdata"
+USB_DIR="/data/tmp/smartspeed-usb/SmartSpeed"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Distill's localizer wants flat hex folders; speedlimits' reader wants raw/routes.
 if [ -d "$ROOT/src/nnslr_tools" ]; then
@@ -234,7 +235,8 @@ add_comma_user() {
 # Fills $segments with the segments of $route found on the comma, minus the ones in $skip.
 # Returns 1 (with a message) when the route is not there or nothing is left.
 select_segments() {
-  found="$(ssh "$COMMA_HOST" "ls -d $REMOTE_DIR/$route--* 2>/dev/null || true" | sed 's/.*--//' | sort -n)"
+  found="${indices[$route]:-}"
+  found="${found# }"
   if [ -z "$found" ]; then
     echo "no segment of $route on the comma" >&2
     return 1
@@ -291,15 +293,66 @@ select_segments() {
   echo "$route on the comma: $(echo $found). Skip:$skip_numbers. Download:$segments"
 }
 
-# Fills comma_size with the size in bytes of every file of $route on the comma, keyed by
-# "<route>--<segment>/<file>", in one ssh call. A file missing on the comma has no key.
-declare -A comma_size
-read_comma_sizes() {
-  comma_size=()
-  local name size
-  while read -r name size; do
-    [ -z "$name" ] || comma_size["$name"]="$size"
-  done < <(ssh "$COMMA_HOST" "cd $REMOTE_DIR && stat -c '%n %s' $route--*/rlog.zst $route--*/fcamera.hevc $route--*/ecamera.hevc 2>/dev/null || true")
+# Take one snapshot for discovery, the two duration probes and every transfer.
+# Prefer internal storage, but only if the entire segment is closed and intact.
+declare -A comma_size indices store
+inventory() {
+  local listing dir source r s log front wide usb=0
+  newest_internal=""
+  listing="$(ssh "$COMMA_HOST" "python3 - '$REMOTE_DIR' '$USB_DIR'" <<'PY'
+import re, sys
+from pathlib import Path
+
+internal, usb = map(Path, sys.argv[1:])
+segments = {}
+for root in (internal, usb):
+    if root == usb and (not root.parent.is_mount() or root.is_symlink() or not root.is_dir()):
+        continue
+    for folder in root.iterdir():
+        name = folder.name
+        if name in segments or not re.fullmatch(r'[0-9a-f]+--[0-9a-f]+--[0-9]+', name):
+            continue
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            if root == internal:
+                print(name, "internal")
+            if any(folder.glob('*.lock')):
+                continue
+            files = [folder / f for f in ('rlog.zst', 'fcamera.hevc', 'ecamera.hevc', 'qlog.zst')]
+            if any(f.is_symlink() or not f.is_file() for f in files):
+                continue
+            sizes = [f.stat().st_size for f in files]
+            if all(sizes):
+                segments[name] = (int(root == usb), *sizes[:3])
+        except FileNotFoundError:
+            continue
+for name in sorted(segments, key=lambda n: (n.rsplit('--', 1)[0], int(n.rsplit('--', 1)[1]))):
+    print(name, *segments[name])
+PY
+)" || die "Could not read the drive inventory on the comma"
+  comma_routes=""
+  while read -r dir source log front wide; do
+    [ -n "$dir" ] || continue
+    [[ "$dir" =~ ^[0-9a-f]+--[0-9a-f]+--[0-9]+$ ]] || die "Unexpected segment name"
+    r="${dir%--*}"
+    s="${dir##*--}"
+    if [ "$source" = internal ]; then
+      if [[ "$r" > "$newest_internal" ]]; then newest_internal="$r"; fi
+      continue
+    fi
+    if [ -z "${indices[$r]:-}" ]; then comma_routes="$comma_routes $r"; fi
+    indices[$r]="${indices[$r]:-} $s"
+    store[$dir]="$REMOTE_DIR"
+    if [ "$source" = 1 ]; then
+      store[$dir]="$USB_DIR"
+      usb=$((usb + 1))
+    fi
+    comma_size[$dir/rlog.zst]="$log"
+    comma_size[$dir/fcamera.hevc]="$front"
+    comma_size[$dir/ecamera.hevc]="$wide"
+  done <<< "$listing"
+  echo "USB archive: $usb additional segments"
 }
 
 # <COMMA_VIDEOS_DIR>/.downloading/<route>: the drive is not all here yet (see the header).
@@ -312,10 +365,9 @@ unmark_downloading() { rm -f "$DOWNLOADING_DIR/$route"; }
 # or for good while it is still being recorded ($recording_route).
 download_segments() {
   route_hex="$(echo "$route" | tr -d '-')"
-  read_comma_sizes
   mark_downloading
   for s in $segments; do
-    src="$REMOTE_DIR/$route--$s"
+    src="${store[$route--$s]:-$REMOTE_DIR}/$route--$s"
     shared="$VIDEOS_DIR/$route--$s"
     name="$route_hex$(printf %02d "$s")"
     if [ "$DATA_LAYOUT" = "speedlimits" ]; then
@@ -386,30 +438,12 @@ forget_gone_downloads() {
 
 # Automatic mode: while the comma is on the road its newest drive is still being recorded.
 find_recording_route() {
-  local onroad last=""
+  local onroad
   recording_route=""
   onroad="$(ssh "$COMMA_HOST" "cat /data/params/d/IsOnroad 2>/dev/null || true")"
   [ "$onroad" = "1" ] || return 0
-  for last in $comma_routes; do :; done
-  recording_route="$last"
+  recording_route="$newest_internal"
   echo "The comma is on the road: $recording_route is still being recorded"
-}
-
-# Automatic mode: puts every route still on the comma in $comma_routes, dashcam or not.
-find_comma_routes() {
-  # One line per segment folder: "00000123--8fe1b32468--5"
-  listing="$(ssh "$COMMA_HOST" "cd $REMOTE_DIR && ls -d *--*--* 2>/dev/null || true")"
-
-  comma_routes=""
-  while read -r dir; do
-    if [ -z "$dir" ]; then
-      continue
-    fi
-    r="${dir%--*}"
-    if [[ " $comma_routes " != *" $r "* ]]; then
-      comma_routes="$comma_routes $r"
-    fi
-  done <<< "$listing"
 }
 
 # Called in automatic mode after select_segments: $found contains ALL indices
@@ -425,8 +459,8 @@ route_is_long_enough() {
   temp="$(mktemp -d)"
   # Both endpoints are needed to measure true duration; number of folders alone
   # would wrongly accept a five-segment route ending before 5 minutes.
-  if ! rsync -a "$COMMA_HOST:$REMOTE_DIR/$route--$first_segment/qlog.zst" "$temp/first.zst" \
-       || ! rsync -a "$COMMA_HOST:$REMOTE_DIR/$route--$last_segment/qlog.zst" "$temp/last.zst"; then
+  if ! rsync -a "$COMMA_HOST:${store[$route--$first_segment]}/$route--$first_segment/qlog.zst" "$temp/first.zst" \
+       || ! rsync -a "$COMMA_HOST:${store[$route--$last_segment]}/$route--$last_segment/qlog.zst" "$temp/last.zst"; then
     echo "$route: first or last qlog not available, drive left out" >&2
     rm -rf "$temp"
     return 1
@@ -456,7 +490,7 @@ filter_reverse_segments() {
     # do not transfer the same (potentially large) rlog on every run.
     if [ ! -s "$logfile" ]; then
       mkdir -p "$shared"
-      if ! rsync -a $RSYNC_NO_OWNER "$COMMA_HOST:$REMOTE_DIR/$route--$s/rlog.zst" "$shared/"; then
+      if ! rsync -a $RSYNC_NO_OWNER "$COMMA_HOST:${store[$route--$s]}/$route--$s/rlog.zst" "$shared/"; then
         echo "$route--$s: rlog not available, segment left out" >&2
         continue
       fi
@@ -563,8 +597,8 @@ trap 'ssh -O exit "$COMMA_HOST" > /dev/null 2>&1 || true; rm -rf "$SSH_CONTROL_D
 ssh -o ConnectTimeout=8 "$COMMA_HOST" true \
   || die "comma '$COMMA_HOST' not reachable over ssh (did you connect with ssh -A?)"
 
+inventory
 if [ "$auto_mode" -eq 1 ]; then
-  find_comma_routes
   if [ -z "$comma_routes" ]; then
     echo "No route on the comma."
     exit 0

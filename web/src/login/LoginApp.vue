@@ -20,7 +20,7 @@ const plainHttp = location.protocol !== 'https:';
 const first = useTemplateRef<HTMLInputElement>('first');
 
 const TITLES: Record<View, [string, string]> = {
-  loading: ['Speed limits', ''],
+  loading: ['Smart Speed', ''],
   login: ['Welcome back', 'Sign in to review the signs.'],
   code: ['Set up the site', 'First, the setup code of this server.'],
   setup: ['Create the administrator', 'The name and password you will sign in with from now on.'],

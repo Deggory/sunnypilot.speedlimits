@@ -288,7 +288,8 @@ def test_fetch_never_runs_together_with_a_preparation_or_an_update(root, checkou
     prepare = panel.start('prepare')
     assert panel.status()['actions']['fetch']['reason'] == 'A preparation is running'
     # The comma pill turns Download new drives off and says what it waits for.
-    assert panel.comma() == {'downloading': False, 'waits_for': 'a preparation', 'download_progress': None}
+    assert panel.comma() == {'downloading': False, 'waits_for': 'a preparation', 'download_progress': None,
+                             'connect_downloading': False, 'connect_waits_for': 'a preparation', 'connect_progress': None}
     panel.stop(prepare['id'])
     finished(panel, prepare['id'])
 
@@ -432,7 +433,7 @@ def test_panel_page_status_and_run_over_http(served):
     for path, title in (('/', 'Overview'), ('/prepare', 'Drives'), ('/dataset', 'Training dataset'), ('/train', 'Training'),
                         ('/evaluate', 'Results'), ('/models', 'Versions'), ('/drive', 'Drive'), ('/publish', 'Publish')):
         status, response, data = served.request('GET', path)
-        assert status == 200 and f'<title>Speed limits · {title}</title>' in data.decode(), path
+        assert status == 200 and f'<title>Smart Speed · {title}</title>' in data.decode(), path
     for path, target in (('/pannello', '/'), ('/stato', '/'), ('/panoramica', '/'), ('/prepara', '/prepare'),
                          ('/allena', '/train'), ('/settings', '/account'), ('/review', '/speed-review'),
                          ('/regression', '/drive')):

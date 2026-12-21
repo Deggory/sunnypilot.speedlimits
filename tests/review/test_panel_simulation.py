@@ -581,7 +581,7 @@ def test_the_tab_is_drive_between_versions_and_results_and_regression_leads_ther
     assert 'href="/drive" aria-current="page">Drive</a>' in sub_nav('drive')
     status, _, data = site.request('GET', '/drive')
     page = data.decode()
-    assert status == 200 and '<title>Speed limits · Drive</title>' in page
+    assert status == 200 and '<title>Smart Speed · Drive</title>' in page
     # The Models section is marked, and its busy dot counts the tab.
     assert 'data-section="models" data-paths="/models /drive /evaluate /publish" aria-current="page">Models</a>' in page
     # An old link to a drive of Regression opens that drive on the new page.

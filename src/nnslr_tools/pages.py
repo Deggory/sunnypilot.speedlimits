@@ -13,7 +13,7 @@ Placeholders of the templates:
 - ``__NNSLR_SHARED_CSS__``, ``__NNSLR_SITE_CSS__``: the two style sheets;
 - ``__NNSLR_TOPBAR__``: brand, live state, Account menu and tabs;
 - ``__NNSLR_BAR_END__``: only the Account menu (the review page has its own bar);
-- ``__NNSLR_TITLE__``: the window title, "Speed limits · " and the name of the page as the bar says it;
+- ``__NNSLR_TITLE__``: the window title, "Smart Speed · " and the name of the page as the bar says it;
 - ``__NNSLR_SCRIPT__``: the page script; ``__NNSLR_NONCE__``: the nonce, where a template needs it;
 - ``__NNSLR_DATA__``: the frames of the review page;
 - ``/* __NNSLR_SIGN_EDITOR_CSS__ */``: the style of Sign review, kept to ``.sign-editor`` (sign_editor_css), for
@@ -167,7 +167,7 @@ def guest_bar(current: str = '') -> str:
     data-guest tells the page scripts (web/src/common/guest.ts) to leave out what only the administrator can use."""
     return ('<header class="topbar" data-guest="true"><div class="topbar-inner site-bar">'
             '<a class="brand" href="' + GUEST_HOME + '" title="My reviews">' + BRAND_MARK
-            + '<span class="brand-name">Speed limits</span></a>'
+            + '<span class="brand-name">Smart Speed</span></a>'
             '<nav class="tabs" aria-label="Sections"><a href="' + GUEST_HOME + '" data-section="overview">My reviews</a></nav>'
             '<div class="bar-end">' + bar_end(current) + '</div></div></header>')
 # [guest-reviewers] - END
@@ -179,7 +179,7 @@ def top_bar(current: str = '', *, live: bool = False, signed_in: bool = True, ta
     (tab_bar; not on the review page of a drive, whose controls are at the bottom). current: the key of the page to
     mark (its section is marked), or 'account'. The sign-in page (signed_in=False) shows only the brand."""
     brand = ('<a class="brand" href="/" title="Overview">' + BRAND_MARK
-             + '<span class="brand-name">Speed limits</span></a>')
+             + '<span class="brand-name">Smart Speed</span></a>')
     if not signed_in:
         return '<header class="topbar"><div class="topbar-inner">' + brand + '</div></header>'
     section = SECTION_OF.get(current, '')
@@ -217,7 +217,7 @@ def fill(template: str, nonce: str, page: str, current: str = '', *, live: bool 
     """A template with its placeholders replaced (see the module docstring)."""
     values = {
         '__NNSLR_THEME__': THEME_HEAD.format(nonce=nonce),
-        '__NNSLR_TITLE__': html.escape('Speed limits · ' + title if title else 'Speed limits'),
+        '__NNSLR_TITLE__': html.escape('Smart Speed · ' + title if title else 'Smart Speed'),
         '__NNSLR_SHARED_CSS__': asset('shared.css'),
         '__NNSLR_SITE_CSS__': asset('site.css'),
         '__NNSLR_TOPBAR__': guest_bar(current) if guest else top_bar(current, live=live, signed_in=signed_in,
@@ -439,7 +439,7 @@ def simple_page(title: str, current: str, nonce: str, main: str, *, guest: bool 
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
         '<meta name="color-scheme" content="light dark">',
         THEME_HEAD.format(nonce=nonce),
-        '<title>Speed limits · ' + html.escape(title) + '</title>',
+        '<title>Smart Speed · ' + html.escape(title) + '</title>',
         '<style>' + asset('shared.css') + asset('site.css') + '</style></head><body>',
         top_bar(current, signed_in=not guest),
         main,

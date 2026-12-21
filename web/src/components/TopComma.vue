@@ -34,7 +34,16 @@ interface CommaState {
 }
 
 const INTERVAL_MS = 10000;
-const comma = ref<CommaState | null>(null);
+const usbStatus = {
+  off: 'USB backup off',
+  missing: 'USB backup on · Connect a USB drive',
+  copying: 'Copying completed segments to USB…',
+  ready: 'USB backup ready',
+  full: 'USB full · Backup paused. Download your drives, then free space or swap the drive.',
+  unsupported: 'USB backup needs one available ext4 partition.',
+  error: 'USB backup paused · Check the drive and connection.',
+};
+const comma = ref<(CommaState & {usb?: keyof typeof usbStatus}) | null>(null);
 const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 const message = ref('');
@@ -110,7 +119,7 @@ async function ask(): Promise<void> {
 
 async function download(): Promise<void> {
   const ok = await askConfirm({title: 'Download from the comma?', action: 'Download',
-    text: 'Copies the new drives from the comma, segment by segment; the drives already here stay as they are.'});
+    text: 'Combines internal storage and the connected USB backup. Each new segment is copied once. Drives under five minutes are skipped.'});
   if (!ok) return;
   message.value = 'Starting…';
   try {
@@ -170,6 +179,7 @@ onBeforeUnmount(() => {
         </form>
       </div>
       <p v-if="comma.online && comma.login" class="tm-sub">This server can log in to it.</p>
+      <p v-if="ready && comma.usb" class="tm-sub" role="status">{{ usbStatus[comma.usb] }}</p>
       <button v-if="!showSetup" type="button" class="link-button tm-setup-open" @click="setupOpen = true">Set up a comma</button>
       <ol v-else class="tm-setup">
         <li><strong>On the comma</strong>: Settings → Network: turn on <em>Enable SSH</em>, and under <em>SSH Keys</em> enter

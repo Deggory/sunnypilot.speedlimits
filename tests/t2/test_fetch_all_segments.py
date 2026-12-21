@@ -19,12 +19,19 @@ FILES = ("rlog.zst", "qlog.zst", "fcamera.hevc", "ecamera.hevc")
 FAKE_SSH = r"""#!/bin/bash
 while [ "$1" = "-o" ]; do shift 2; done
 shift
-bash -c "${*//\/data\/media\/0\/realdata/$FAKE_COMMA}"
+cmd="${*//\/data\/media\/0\/realdata/$FAKE_COMMA}"
+cmd="${cmd//\/data\/tmp\/smartspeed-usb/$FAKE_COMMA/usb}"
+if [[ "$cmd" == python3* ]]; then
+  sed 's/root.parent.is_mount()/root.parent.is_dir()/' | bash -c "$cmd"
+else
+  bash -c "$cmd"
+fi
 """
 # rsync [options] host:source destination
 FAKE_RSYNC = r"""#!/bin/bash
 args=("$@")
 source="${args[-2]#*:}"
+source="${source//\/data\/tmp\/smartspeed-usb/$FAKE_COMMA/usb}"
 cp "${source//\/data\/media\/0\/realdata/$FAKE_COMMA}" "${args[-1]}"
 """
 # helpers/comma_fetch_log.py: every drive is long enough unless SHORT is in the environment, a log with "reverse" in it
@@ -90,7 +97,8 @@ def test_every_segment_of_every_drive_comes_in_full(comma):
     assert fetched(data, OLD) == list(range(8))
     for segment in (data / "raw/routes" / NEW).iterdir():
         assert sorted(path.name for path in segment.iterdir()) == ["ecamera.hevc", "fcamera.hevc", "rlog.zst"]
-    for segment in videos.iterdir():
+    assert not list((videos / ".downloading").iterdir())
+    for segment in videos.glob("*--*"):
         assert sorted(path.name for path in segment.iterdir()) == ["ecamera.hevc", "fcamera.hevc", "rlog.zst"]
     # One line per drive for the panel's count (job_progress.ON_COMMA), with every segment to download.
     assert f"{NEW} on the comma: 0 1 2 3 4 5 6 7. Skip:. Download: 0 1 2 3 4 5 6 7" in process.stdout
@@ -101,6 +109,30 @@ def test_a_drive_shorter_than_300_s_is_still_left_out(comma):
     fetch(repo, {**env, "SHORT": "1"})
     assert not (data / "raw/routes" / NEW).exists()
     assert fetched(data, OLD) == []
+
+
+def test_usb_only_split_overlapping_and_open_segments(comma):
+    repo, data, videos, env = comma
+    device = Path(env["FAKE_COMMA"])
+    usb = device / "usb/SmartSpeed"
+    usb.mkdir(parents=True)
+    for folder in device.glob("*--*"):
+        if folder.name.startswith(OLD) or folder.name == f"{NEW}--0":
+            folder.rename(usb / folder.name)
+    for i in (1, 2):
+        name = f"{NEW}--{i}"
+        shutil.copytree(device / name, usb / name)
+        (usb / name / "fcamera.hevc").write_text("backup")
+    (device / f"{NEW}--1/fcamera.hevc").unlink()
+    (device / f"{NEW}--7/rlog.lock").touch()
+    shutil.copytree(device / f"{NEW}--6", usb / f".copy-{NEW}--7")
+    result = fetch(repo, env)
+    assert "USB archive: 10 additional segments" in result.stdout
+    assert fetched(data, OLD) == list(range(8))
+    assert fetched(data, NEW) == list(range(7))
+    assert (videos / f"{NEW}--1/fcamera.hevc").read_text() == "backup"
+    assert (videos / f"{NEW}--2/fcamera.hevc").read_text() == "fcamera.hevc"
+    assert result.stdout.count(f"== {NEW}--2 ->") == 1
 
 
 def test_a_second_run_reads_no_rlog_and_copies_nothing_again(comma):

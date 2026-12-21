@@ -87,7 +87,7 @@ async function read(): Promise<void> {
     }
     view.value = answer;
     error.value = '';
-    document.title = 'Speed limits · ' + (answer.title ?? props.backLabel);
+    document.title = 'Smart Speed · ' + (answer.title ?? props.backLabel);
     followScan(answer.scan);
   } catch (problem) {
     if (ticket === asked) error.value = messageOf(problem);

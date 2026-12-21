@@ -111,7 +111,7 @@ function markCurrent(tab: ControlTab): void {
     if (link.dataset['section'] === section) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  document.title = 'Speed limits · ' + (isGuest() && tab === 'overview' ? 'My reviews' : TAB_TITLE[tab]);
+  document.title = 'Smart Speed · ' + (isGuest() && tab === 'overview' ? 'My reviews' : TAB_TITLE[tab]);
 }
 
 /** Shows a tab and puts its address in the history; with a hash ("#dataset"), scrolls to it once the tab is drawn; with
