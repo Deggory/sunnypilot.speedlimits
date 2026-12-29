@@ -68,7 +68,7 @@ from pathlib import Path
 
 import numpy as np
 
-from nnslr_tools.media import FRAME_SIZE, FULL_SIZE, REDUCE_FILTER
+from nnslr_tools.media import FRAME_SIZE, FULL_SIZE, half_nv12
 
 SIGNS_RELATIVE = Path('derived') / 'road_type_signs'
 RELEASES_RELATIVE = SIGNS_RELATIVE / 'releases'  # the readings by a release other than the clone's (cache_path)
@@ -80,8 +80,8 @@ DECIDER_FILE = 'decider.onnx'  # the applicability network, when the release has
 RELEASE_MANIFEST = 'speed_limits.json'
 NOT_A_SIGN = 'not_a_sign'  # read sure enough, but neither a speed nor a road sign: left out of the cache
 # 2: the boards; 3: the boxes of the signs; 4: the applicability network, a sign of another road left out; 5: the boxes
-# of the signs of another road ('other_boxes')
-CACHE_VERSION = 5
+# of the signs of another road ('other_boxes'); 6: cutter contract and native classifier crops on HD recordings.
+CACHE_VERSION = 6
 PROBE_ATTEMPTS = 4
 PROBE_PAUSE_S = 10
 CLASSIFIERS_RELATIVE = SIGNS_RELATIVE / 'classifiers'
@@ -156,8 +156,10 @@ def fingerprint(package: Path, classifier: Path | None = None, models: Path | No
     package = Path(package)
     paths = network_paths(package, classifier, models)
     codes = classifier_countries(paths['classifier']) if 'classifier' in paths else ()
+    finder_contract = paths['finder'].with_name(paths['finder'].name + '.contract.json')
     return {'version': CACHE_VERSION, 'video_step': VIDEO_STEP, 'settings': release_settings(package, models),
              'vision': _sha256(package / 'vision.py'),
+             **({'finder_contract': _sha256(finder_contract)} if finder_contract.is_file() else {}),
              **({'classifier_countries': list(codes)} if codes else {}),
             **({'applicability': _sha256(package / 'applicability.py')} if 'decider' in paths else {}),
             **{name: _sha256(path) for name, path in paths.items()}}
@@ -287,7 +289,9 @@ def _worker_start(package: str, gpu: bool = False, classifier: str | None = None
     paths = network_paths(Path(package), Path(classifier) if classifier else None, models)
     decider = paths.get('decider')
     codes = classifier_countries(paths['classifier'])
-    _WORKER.update(vision=load_vision(Path(package), models), finder=_Network(paths['finder'], gpu),
+    vision = load_vision(Path(package), models)
+    finder_contract = json.loads(paths['finder'].with_name(paths['finder'].name + '.contract.json').read_text('utf-8'))
+    _WORKER.update(vision=vision, finder_band=vision.signnet_band(finder_contract), finder=_Network(paths['finder'], gpu),
                    classifier=(_StepNetwork if codes else _Network)(paths['classifier'], gpu),
                    classifier_countries=codes, classes=classifier_classes(paths['classifier']),
                    nvdec=gpu, decider=_StepNetwork(decider, gpu) if decider else None,
@@ -322,7 +326,7 @@ def read_segment(task: tuple) -> dict:
     speeds = rest[0] if rest else None
     countries = rest[1] if len(rest) > 1 else ()
     width, height = _video_size(Path(video))
-    # A video at full definition is read at the size of the others: these signs are big, no crop of the frame is needed.
+    # Keep the full frame for the classifier. All boxes, the cutter and the brain use standard frame coordinates.
     reduce = (width, height) == FULL_SIZE
     if reduce:
         width, height = FRAME_SIZE
@@ -349,12 +353,13 @@ def _read_video(video: str, width: int, height: int, *, nvdec: bool, reduce: boo
     vision, finder, classifier, classes = (_WORKER[name] for name in ('vision', 'finder', 'classifier', 'classes'))
     codes = _WORKER.get('classifier_countries', ())
     ruler = _ruler(width, height)
-    size = width * height * 3 // 2
-    chosen = f'select=not(mod(n\\,{VIDEO_STEP}))' + (',' + REDUCE_FILTER if reduce else '')
+    source_width, source_height = FULL_SIZE if reduce else (width, height)
+    size = source_width * source_height * 3 // 2
+    chosen = f'select=not(mod(n\\,{VIDEO_STEP}))'
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', *(['-hwaccel', 'cuda'] if nvdec else []), '-threads', '1',
                '-i', str(video), '-vf', chosen, '-vsync', '0', '-pix_fmt', 'nv12', '-f',
                'rawvideo', '-']
-    signnet_input = vision.SignNetInput(width, height)
+    signnet_input = vision.SignNetInput(width, height, _WORKER['finder_band'])
     brain_input = vision.BrainInput(width, height) if pictures else None
     found, boxes, other, other_boxes, saved, count = [], [], [], [], [], 0
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
@@ -363,10 +368,13 @@ def _read_video(video: str, width: int, height: int, *, nvdec: bool, reduce: boo
             if len(buffer) < size:
                 break
             data = np.frombuffer(buffer, dtype=np.uint8)
-            y, uv = vision.nv12_planes(data, width, height, width, width * height)
+            y, uv = vision.nv12_planes(data, source_width, source_height, source_width, source_width * source_height)
+            full = (y, uv) if reduce else None
+            if full is not None:
+                y, uv = half_nv12(*full)
             second = count * VIDEO_STEP // VIDEO_FPS
             reader = network_for_country(classifier, codes, countries[second] if second < len(countries) else None)
-            signs = vision.read_signs(y, uv, signnet_input, finder, reader, classes)
+            signs = vision.read_signs(y, uv, signnet_input, finder, reader, classes, full)
             if ruler is not None:
                 # As speedvisiond: right after the classifier, with the car's speed; a sign of another road is not taken.
                 ruler.rule(y, uv, signs, speeds[count] if speeds is not None and count < len(speeds) else None)

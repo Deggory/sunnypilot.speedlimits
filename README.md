@@ -76,11 +76,11 @@ flowchart TD
   osm["Map<br/>OpenStreetMap"] --> res
 ```
 
-- **SignNet** looks only at a band at the top of the picture, where signs stand (896 × 288 pixels, a grid of 8 pixels). It keeps up to 5 boxes per picture.
+- **SignNet** looks at the top of the 1344 × 760 road frame. In **Train › Cutter** or **Train › Pipeline**, choose **896 × 288** (default, top 432 rows scaled down) or **1344 × 416** (native pixels, 16 fewer rows). Both use stride 8 and return up to five boxes. The comma reads the resolution from the exported model contract.
 - The **classifier** reads each box: a speed and its value, end of limit, another kind of sign, or "not a sign". A number counts once it is read in 2 pictures within 1.5 s.
 - The **brain** says the speed itself, once a second for the brain of this release, from the picture, the signs read and the car's own signals ([the brain](#the-brain), [its rules](#the-rules-on-the-car)).
 - Everything runs inside the comma 4, on its own GPU, next to the driving model.
-- **Full definition, for far signs and plates.** Two Developer switches, both off by default. **Record road at full resolution** writes `fcamera.hevc` at 2688 × 1520, and the server then keeps that frame beside each picture for Sign review and the classifier's training ([the guide](docs/GUIDE.md#drives-at-full-definition)). **Read signs at full resolution** has the cutter search the 1344 × 760 frame as always and cuts the classifier's crop from the 2688 × 1520 one. With either one on, the road camera goes through the BPS: the driving model then reads that picture too.
+- **Full definition, for far signs and plates.** **Record road at full resolution** writes `fcamera.hevc` at 2688 × 1520, and the server then keeps that frame beside each picture for Sign review and the classifier's training ([the guide](docs/GUIDE.md#drives-at-full-definition)). On the car, either cutter passes boxes in 1344 × 760 coordinates. The classifier takes its 160 × 160 crops from the matching 2688 × 1520 frame. Without a full frame of the same ID, speedvisiond skips the sign reading.
 - **The vision side never reads the map.** It uses only the camera and the car's own signals. With **Smartspeed** (Speed Limit Source 6) sunnypilot's resolver takes the vision limit alone, never the map; the map stays only for the factory sources. Map Data + Vision (5) is gone since 7 Nov 2026: a stored 5 becomes 6. **One exception, chosen per brain (14 Nov 2026, [#85](https://github.com/cristianku/sunnypilot.smartspeed/issues/85)):** a brain trained with the switch **Map's limit** on in Train › Brain gets the map's limit (`liveMapDataSP`) as one more input, on the car too; a brain trained without it, the usual one, still never reads the map.
 
 ### The rules on the car
@@ -293,7 +293,7 @@ Three separate networks, joined by a little code ([`chain.py`](src/nnslr_tools/c
 
 ```
 picture       3 × 760 × 1344
- → top band   3 × 288 × 896   (top 432 rows, scaled)
+ → top band   3 × 288 × 896 (top 432 rows, scaled) or 3 × 416 × 1344 (native)
  → SignNet    best 5 boxes, score ≥ 0.3
  → crops      3 × 160 × 160 each, cut from the full picture
  → classifier one answer per box (50, end of 80, give way, not a sign…)
@@ -379,7 +379,7 @@ First numbers: one country, one camera, a small test. Read them as a direction, 
 | 896 × 288 | 4 | 107 (28%) | 101 (49%) | 9 (14%) | 0.06 |
 | 672 × 208 | 4 | 111 (29%) | 103 (50%) | 10 (15%) | 0.08 |
 
-Only a SignNet at 896 × 288 and stride 8 runs on the car.
+Both 896 × 288 and 1344 × 416 run at stride 8 on the contract-aware `speed-limits` branch. Earlier builds take 896 × 288 only.
 
 **The old Detector** (score 0.1, test of 24 October)
 

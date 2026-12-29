@@ -9,6 +9,7 @@ from nnslr_tools.signnet import (
     BAND_HEIGHT,
     BAND_WIDTH,
     CAR_BAND,
+    CAR_BANDS,
     CAR_MAX_BOXES,
     CAR_MIN_SCORE,
     CAR_STRIDE,
@@ -152,27 +153,72 @@ def test_the_car_constants_are_the_cars():
     if vision is None:
         pytest.skip('no sunnypilot clone with speed_limits/vision.py on this machine')
     assert (vision.SIGNNET_WIDTH, vision.SIGNNET_HEIGHT) == CAR_BAND and vision.SIGNNET_STRIDE == CAR_STRIDE
+    assert vision.SIGNNET_BANDS == CAR_BANDS
     assert vision.MAX_BOXES == CAR_MAX_BOXES and vision.MIN_BOX_SCORE == CAR_MIN_SCORE
 
 
-def test_the_server_decode_gives_the_boxes_of_the_car():
+@pytest.mark.parametrize('band', CAR_BANDS)
+def test_the_server_decode_gives_the_boxes_of_the_car(band):
     vision = _car_vision()
     if vision is None:
         pytest.skip('no sunnypilot clone with speed_limits/vision.py on this machine')
     generator = torch.Generator().manual_seed(7)
-    height, width = CAR_BAND[1] // CAR_STRIDE, CAR_BAND[0] // CAR_STRIDE
+    height, width = band[1] // CAR_STRIDE, band[0] // CAR_STRIDE
     out = torch.cat([torch.rand(1, 1, height, width, generator=generator),
                      torch.randn(1, 2, height, width, generator=generator) + math.log(20),
                      torch.rand(1, 2, height, width, generator=generator)], 1)
-    for frame_width in (1344, 1928, CAR_BAND[0]):
-        car = vision.signnet_boxes(out.numpy(), frame_width / CAR_BAND[0])
-        ours = frame_boxes_of(out[:, :1], out[:, 1:], CAR_STRIDE, CAR_BAND[0], frame_width)
+    for frame_width in (1344, 1928, 2688):
+        car = vision.signnet_boxes(out.numpy(), frame_width / band[0])
+        ours = frame_boxes_of(out[:, :1], out[:, 1:], CAR_STRIDE, band[0], frame_width)
         assert len(ours) == len(car) == 5
         for mine, theirs in zip(ours, car):
             assert mine['score'] == theirs['score'] and mine['box'] == pytest.approx(theirs['box'], rel=1e-12)
-        few = frame_boxes_of(out[:, :1], out[:, 1:], CAR_STRIDE, CAR_BAND[0], frame_width, limit=50, min_score=0.9)
+        few = frame_boxes_of(out[:, :1], out[:, 1:], CAR_STRIDE, band[0], frame_width, limit=50, min_score=0.9)
         assert [p['score'] for p in few] == [p['score'] for p in vision.signnet_boxes(out.numpy(),
-                                             frame_width / CAR_BAND[0], 50, 0.9)]
+                                             frame_width / band[0], 50, 0.9)]
+
+
+@pytest.mark.parametrize('before, after', [(896, 1344), (1344, 896)])
+def test_warm_start_across_car_bands_preserves_the_layers(tmp_path, before, after):
+    from nnslr_tools.signnet import signnet_start
+    arch = {'widths': (4, 4, 4, 4), 'stride': 8, 'fuse_kernel': 1}
+    saved = checkpoint_of(build_signnet(**arch), {}, **arch, band_width=before, epoch=3)
+    path = tmp_path / 'signnet-best.pt'
+    torch.save(saved, path)
+    weights, start = signnet_start(path, **arch, band_width=after)
+    build_signnet(**arch).load_state_dict(weights, strict=True)
+    assert start['epoch'] == 3
+    with pytest.raises(ValueError, match='fuse kernel'):
+        signnet_start(path, **{**arch, 'fuse_kernel': 3}, band_width=after)
+    with pytest.raises(ValueError, match='band'):
+        signnet_start(path, **arch, band_width=672)
+
+
+def test_wide_batches_keep_native_pixels_and_ignore_the_mapillary_cut_edge(tmp_path):
+    from PIL import Image
+
+    from nnslr_tools import signnet
+
+    frames = []
+    for i in range(2):
+        image = Image.new('RGB', (1344, 432), (i * 10, 0, 0))
+        image.paste((123, 0, 0), (1200, 400, 1212, 412))
+        image.paste((255, 0, 0), (0, 416, 1344, 432))
+        image.save(tmp_path / f'{i}.png')
+        frames.append({'width': 1344, 'image_path': f'{i}.png', 'source': 'mapillary',
+                       'boxes': [[1200, 400, 1212, 412], [100, 408, 116, 430]]})
+    cached = signnet.band_cache(frames, tmp_path, 1344, workers=0)['files']
+    store = signnet.resident(frames, tmp_path, 8, 1344, cached, targets=True, workers=0)
+    assert store.bands is None
+    out = torch.empty((2, 3, 416, 1344), dtype=torch.uint8)
+    images, heat, _, mask, weight = store.batch(torch.tensor([1, 0]), torch.tensor([False, True]), out)
+    assert images is out and images[:, 0, 0, 0].tolist() == [10, 0]
+    assert images[0, 0, 400, 1200] == 123 and images.max() == 123
+    assert heat.shape == (2, 1, 52, 168) and mask.sum() == 2
+    assert mask[0, 50, 150] and mask[1, 50, 17]
+    assert not weight[0, 51, 13] and not weight[1, 51, 154]
+    validation = signnet.resident(frames, tmp_path, 8, 1344, cached, targets=False, workers=0)
+    assert validation.bytes() == 0 and torch.equal(next(validation.batches(3))[0], out.flip(0))
 
 
 def test_the_checkpoint_carries_the_data_it_learnt_from(tmp_path):

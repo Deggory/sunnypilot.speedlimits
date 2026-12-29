@@ -2,7 +2,7 @@
 // what it says and where that goes. Only the car's side: the heads only the training has are dropped at the export and are
 // not drawn (Train › Brain draws the next training, brain-flow.ts). The facts are those of the ONNX contracts the comma
 // reads (speed_limits.json of speed-limits-models) and of the version's result.json (model_roles.brain_digest).
-import type {BrainModel, ModelVersion} from '../common/panel-types';
+import type {BrainModel, CutterModel, ModelVersion} from '../common/panel-types';
 import {BRAIN_GROUPS, BRAIN_PICTURE} from './brain-card';
 import type {FlowBlock, FlowKind} from './brain-flow';
 
@@ -20,22 +20,26 @@ const BRAIN_TRAINED_COLUMNS = [...MODEL_COLUMNS, 'Compared with, only in trainin
 const BRAIN_TRAINED_LEGEND: {kind: FlowKind; label: string}[] = [{kind: 'input', label: 'Input'},
   {kind: 'car', label: 'Output on the car'}, {kind: 'train', label: 'Only in training'}];
 
-const SIGNNET: FlowBlock[] = [
-  {id: 'band', title: 'Road camera, top band', sub: '896 × 288', kind: 'input', column: 0,
-    facts: [{name: 'images', what: 'the road frame scaled to 896 wide, its top 288 rows, RGB 0..1, a few times a second'}],
-    to: ['signnet']},
-  {id: 'signnet', title: 'SignNet', sub: 'stride 8', kind: 'net', column: 1,
-    facts: [{name: 'out', what: 'a map of 112 × 36 cells, one every 8 pixels: heat, log width, log height, offset x and y'}],
-    to: ['boxes']},
-  {id: 'boxes', title: 'Boxes of signs', sub: 'best 5, score 0.3 or more', kind: 'car', column: 2,
-    facts: [{name: 'box', what: 'a sign at each local peak of heat: its centre and size in the frame, and its score'}],
-    note: 'Each box goes to the classifier. It must miss nothing: the classifier drops the false ones.'},
-];
+function signnetBlocks({input_size, stride}: CutterModel): FlowBlock[] | null {
+  const [width, height] = (input_size || '').split('x').map(Number);
+  if (!width || !height || !stride) return null;
+  return [
+    {id: 'band', title: 'Road camera, top band', sub: `${width} × ${height}`, kind: 'input', column: 0,
+      facts: [{name: 'images', what: `the road frame scaled to ${width} wide, its top ${height} rows, RGB 0..1`}],
+      to: ['signnet']},
+    {id: 'signnet', title: 'SignNet', sub: `stride ${stride}`, kind: 'net', column: 1,
+      facts: [{name: 'out', what: `a map of ${width / stride} × ${height / stride} cells, one every ${stride} pixels: `
+        + 'heat, log width, log height, offset x and y'}], to: ['boxes']},
+    {id: 'boxes', title: 'Boxes of signs', sub: 'best 5, score 0.3 or more', kind: 'car', column: 2,
+      facts: [{name: 'box', what: 'a sign at each local peak of heat: its centre and size in the frame, and its score'}],
+      note: 'Each box goes to the classifier. It must miss nothing: the classifier drops the false ones.'},
+  ];
+}
 
 const CLASSIFIER: FlowBlock[] = [
   {id: 'crop', title: 'Each box, cut out', sub: '160 × 160', kind: 'input', column: 0,
-    facts: [{name: 'images', what: 'the box of SignNet cut from the road frame, ImageNet normalised; with Read Signs at Full '
-      + 'Resolution, from the full frame of camerad'}], to: ['classifier']},
+    facts: [{name: 'images', what: 'the SignNet box cut from the matching full-resolution road frame, ImageNet normalised'}],
+    to: ['classifier']},
   {id: 'classifier', title: 'MobileNetV3-small', sub: 'one box at a time', kind: 'net', column: 1,
     facts: [{name: 'classes', what: 'one score for each class it knows'}], to: ['class']},
   {id: 'class', title: 'What the box is', sub: 'a speed · end · zone · display · other · not a sign', kind: 'car', column: 2,
@@ -156,7 +160,7 @@ function brainBlocks(version: BrainModel): FlowBlock[] {
 /** The blocks of a version as the car (or for applicability, this server) runs it; null for one with no diagram. */
 export function modelBlocks(version: ModelVersion): FlowBlock[] | null {
   if (version.role === 'brain') return brainBlocks(version);
-  if (version.role === 'cutter') return version.kind === 'signnet' ? SIGNNET : null;
+  if (version.role === 'cutter') return version.kind === 'signnet' ? signnetBlocks(version) : null;
   if (version.role === 'classifier') return CLASSIFIER;
   if (version.role === 'decider') return DECIDER;
   return null;

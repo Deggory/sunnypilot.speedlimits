@@ -9,7 +9,7 @@ from what the training and the evaluation wrote:
 - cutter: ``<run>/signnet-best.pt`` with its ``<run>/result.json`` (``nnslr train-signnet``, scripts/run_signnet.sh:
   SignNet, THE cutter, the same network the comma runs): recall overall and by sign width at the cutter's score
   (CUTTER_SCORE), boxes per frame, and the signs found among its BOX_BUDGET best boxes of each frame, what the car
-  reads. Only a finished SignNet of the car's band and grid (nnslr_tools.signnet.fits_the_car: 896 x 288, stride 8,
+  reads. Only a finished SignNet of the car's band and grid (nnslr_tools.signnet.fits_the_car: either band, stride 8,
   what the comma's vision.py runs) can be the cutter in use. The old Detectors, ``<run>/detector/detector-best.pt``
   (``<run>/evaluation/detector-test.json``) and ``<run>/detector-sizes/<size>/detector-best.pt``
   (scripts/run_detector_sizes.sh, ``<size>/evaluation/detector-{test,validation}.json``), stay listed to compare,
@@ -115,9 +115,8 @@ NOT_SELECTABLE = {
     'not_finished': ('Not finished.', 'This model has not finished its training: its weights may still change.'),
     'compare_only': ('An old Detector: kept to compare.',
                      'An old Detector, kept to compare: the cutter is a SignNet, the network the car runs.'),
-    'not_for_the_car': ('Not the comma’s 896 × 288 band at stride 8: it cannot run on the car.',
-                        ('This SignNet is not of the comma’s 896 × 288 band at stride 8: the car’s vision.py cannot '
-                         'run it, so it cannot be the cutter in use.')),
+    'not_for_the_car': ('The comma needs 896 × 288 or 1344 × 416 at stride 8.',
+                        'Choose a SignNet trained at 896 × 288 or 1344 × 416 with stride 8 for the comma.'),
     'takes_the_driver': ('Takes your pedals and the car’s speed: it follows your speed. Kept to compare.',
                          ('This brain takes your pedals and the car’s speed among its inputs: on the road it follows your '
                           'speed instead of reading it, so it cannot be the brain in use. Train one without them.')),

@@ -26,7 +26,7 @@ import JobProgress from './JobProgress.vue';
 import MapillaryChoices from './MapillaryChoices.vue';
 import {CHARTED_ACTIONS, JOB_STATE, jobOf, PIPELINE_ACTIONS, startedWhen, terminalActivities, twoGpusTip} from './jobs';
 import {pct} from './evaluate';
-import {brainBand, sizeText, useModels} from './models';
+import {brainBand, useModels} from './models';
 import {useNetworkStart} from './network-start';
 import NetworkStartPicker from './NetworkStartPicker.vue';
 import {useSignNetworks} from './sign-networks';
@@ -141,7 +141,6 @@ const sectionVersions = computed(() => section.value === 'cutter' || section.val
 /** The cutter: a SignNet at the car's band (status.cutter_options.band), and the signs it learns to find. */
 const FAMILY_OPTIONS: {key: CutterFamilies; label: string}[] = [{key: 'all', label: 'Every sign'}, {key: 'speed', label: 'Speed signs only'}];
 const pickedFamilies = ref<CutterFamilies | null>(null);
-const cutterBand = computed(() => sizeText(props.status?.cutter_options?.band ?? '896x288'));
 const cutterFamilies = computed({
   get: (): CutterFamilies => pickedFamilies.value ?? props.status?.cutter_options?.family ?? 'all',
   set: (value: CutterFamilies) => { pickedFamilies.value = value; },
@@ -152,12 +151,12 @@ const versionsOf = (role: ModelRole) => roleOf(role)?.versions;
 const starts = {cutter: useNetworkStart('cutter', toRef(props, 'status'), versionsOf),
   decider: useNetworkStart('decider', toRef(props, 'status'), versionsOf),
   brain: useNetworkStart('brain', toRef(props, 'status'), versionsOf, () => brainChoices.pool)};
-/** The cutter's Mapillary switch (cutter-choices.ts), the same in its section and in the pipeline. */
+/** Shared with the cutter step in the pipeline. */
 const cutterChoices = useCutterChoices(toRef(props, 'status'));
 const CUTTER_ACTIONS = computed((): [ActionName, string][] => [
   ['train_cutter', 'A new SignNet, the cutter the comma runs, for ' + (cutterFamilies.value === 'all' ? 'every sign'
-    : 'speed signs only') + starts.cutter.words + cutterChoices.words + ': it looks at the ' + cutterBand.value
-    + ' band at the top of the frame. ' + cutterChoices.minutes + ' on the GPU.'],
+    : 'speed signs only') + starts.cutter.words + cutterChoices.words + ': it looks at the ' + cutterChoices.resolution
+    + ' band at the top of the frame. ' + cutterChoices.time + '.'],
 ]);
 /** The cut of the Mapillary windows, in the cutter's card until they are cut. */
 const WINDOWS_ACTIONS: [ActionName, string][] = [
@@ -366,6 +365,8 @@ const numbers = computed(() => {
         <NetworkStartPicker :start="starts.cutter" id="train-cutter-start"/>
         <div class="seg-row">
           <Segmented v-model="cutterFamilies" :options="FAMILY_OPTIONS" label="Signs the cutter finds"/>
+          <Segmented v-if="cutterChoices.bands.length" v-model="cutterChoices.band" :options="cutterChoices.bands"
+                     label="Cutter resolution"/>
         </div>
         <MapillaryChoices :choices="cutterChoices" :status="status" label="Frames the cutter learns from" id-prefix="cutter-mapillary"
                           note-id="train-cutter-mapillary-note"

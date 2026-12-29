@@ -60,13 +60,16 @@ def servers_runs(data: Path) -> None:
     ModelIndex(runs).set_active('classifier', 'classifier:r1/reader', who=None, via='local')
 
 
-def fake_export(content: bytes):
+def fake_export(content: bytes, band=(896, 288)):
     """An exporter that writes what the real one writes (both ONNX and their contracts), with these bytes."""
     def exporter(chosen: dict, folder: Path) -> dict:
         for network, name in car_release.FILES.items():
             onnx = content + b' ' + name.encode()
             (folder / name).write_bytes(onnx)
+            w, h = band
+            shapes = {'stride': 8, 'input': {'shape': [1, 3, h, w]}, 'output': {'shape': [1, 5, h // 8, w // 8]}}
             write(folder / (name + '.contract.json'), {
+                **(shapes if network == 'finder' else {}),
                 'task': network, 'checkpoint': str(chosen[network]['weights']), 'onnx_sha256': sha256(onnx),
                 'checkpoint_sha256': sha256(Path(chosen[network]['weights']).read_bytes())})
         return car_release.finish_contracts(chosen, folder)
@@ -124,14 +127,37 @@ def test_the_classifier_is_the_one_in_use_unless_one_is_given(tmp_path):
     assert chosen['classifier']['weights'] == (data / 'runs/r1/reader/reader-best.pt').resolve()
 
 
-@pytest.mark.parametrize('band, stride, size', [([1344, 416], 8, '1344 x 416 at stride 8'),
+@pytest.mark.parametrize('band, stride, size', [([1344, 432], 8, '1344 x 432 at stride 8'),
                                                 ([896, 288], 4, '896 x 288 at stride 4')])
 def test_only_a_signnet_of_the_cars_band_and_grid_goes(tmp_path, band, stride, size):
     data = tmp_path / 'data'
     servers_runs(data)
     make_signnet(data, 'wide', band=band, stride=stride)
-    with pytest.raises(ValueError, match=f'the SignNet of wide is {size}: the comma runs 896 x 288 at stride 8'):
+    with pytest.raises(ValueError, match=f'the SignNet of wide is {size}: the comma runs 896 x 288 or 1344 x 416 at stride 8'):
         car_release.choose(data, 'wide')
+
+
+def test_publish_wide_signnet_requires_a_pipeline_that_reads_its_contract(tmp_path, monkeypatch):
+    data = tmp_path / 'data'
+    servers_runs(data)
+    make_signnet(data, 'wide', band=[1344, 416])
+    _, clone = models_clone(tmp_path)
+    original = car_release._git
+    pipeline = ''
+    monkeypatch.setattr(car_release, '_git', lambda path, *args: pipeline if args == (
+        'show', f'{car_release.CAR_BRANCH}:{car_release.CAR_PIPELINE}') else original(path, *args))
+    exporter = fake_export(b'wide', (1344, 416))
+    with pytest.raises(ValueError, match='selected cutter is 1344x416'):
+        car_release.send_to_car(data, 'wide', models=clone, today=TODAY, exporter=fake_export(b'wrong'))
+    with pytest.raises(ValueError, match='does not support'):
+        car_release.send_to_car(data, 'wide', models=clone, today=TODAY, exporter=exporter)
+    assert (clone / 'signnet.onnx').read_bytes() == b'old'
+    pipeline = 'vision.SignNetInput(width, height, files.finder_band)'
+    car_release.send_to_car(data, 'wide', models=clone, today=TODAY, exporter=exporter)
+    contract = json.loads((clone / 'signnet.onnx.contract.json').read_text())
+    assert contract['input']['shape'] == [1, 3, 416, 1344] and contract['output']['shape'] == [1, 5, 52, 168]
+    with pytest.raises(ValueError, match='output grid'):
+        car_release._check_cutter_contract({**contract, 'output': {'shape': [1, 5, 36, 112]}}, '1344x416')
 
 
 def test_without_a_run_the_cutter_in_use_goes(tmp_path):

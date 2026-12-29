@@ -28,7 +28,7 @@ def test_the_defaults_until_one_is_saved(tmp_path):
     assert 'env' not in classifier['epochs'] and 'same_as' not in classifier['pretrain_epochs']
     assert view['train_classifier']['by'] is None and view['train_classifier']['fixed'] == []
     # What the car needs is shown, never a setting.
-    assert [item['label'] for item in view['train_cutter']['fixed']] == ['Band', 'Grid', 'Channels', 'Fuse']
+    assert [item['label'] for item in view['train_cutter']['fixed']] == ['Grid', 'Channels', 'Fuse']
     assert [item['key'] for item in view['train_cutter']['settings']] == ['epochs', 'pretrain_epochs', 'mapillary_ratio',
                                                                           'batch', 'learning_rate', 'workers']
     for action in train_settings.TRAININGS:

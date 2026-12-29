@@ -432,6 +432,18 @@ def test_refused_when_the_contracts_do_not_fit_the_comma(comma, changes, message
             exporter=exporter_of(**changes))
 
 
+def test_wide_cutter_trial_requires_support_and_passes_the_band_to_read_signs(comma):
+    exporter = exporter_of(signnet={'input.shape': [1, 3, 416, 1344], 'output.shape': [1, 5, 52, 168]})
+    refused(comma, 'SignNet takes', exporter=exporter)
+    aware = VISION.replace('def __init__(self, width, height):',
+                           'def __init__(self, width, height, band):\n        assert band == (1344, 416)\n        self.band = band')
+    aware = aware.replace('3, SIGNNET_HEIGHT, SIGNNET_WIDTH', '3, band.band[1], band.band[0]')
+    (comma['package'] / 'vision.py').write_text(aware + '\ndef signnet_band(c): return tuple(c["input"]["shape"][3:1:-1])\n')
+    said = []
+    run_trial(comma, exporter=exporter, said=said, dry_run=True)
+    assert any('SignNet 1344 x 416' in line for line in said)
+
+
 def test_refused_when_the_comma_reads_a_class_otherwise(comma):
     (comma['package'] / 'vision.py').write_text(VISION.replace(', "road_marking")', ')'))
     refused(comma, 'these networks do not fit the build on the comma: the comma reads the classes road_marking:50 as None',
@@ -485,6 +497,7 @@ def test_the_frames_are_whole_single_speed_signs_of_a_usual_size(tmp_path):
     frame('close', [([600, 100, 700, 200], 50)], route='e')
     frame('two_speeds', [([600, 100, 650, 150], 50), ([700, 100, 750, 150], 80)], route='f')
     frame('below_band', [([600, 400, 650, 450], 50)], route='g')
+    frame('bottom', [([600, 376, 650, 426], 50)], route='k', basis='ai_review')
     frame('at_edge', [([0, 100, 50, 150], 50)], route='h')
     frame('no_value', [([600, 100, 650, 150], None)], route='i')
     frame('pending', [([600, 100, 650, 150], 50)], route='j', state='pending')
@@ -493,7 +506,8 @@ def test_the_frames_are_whole_single_speed_signs_of_a_usual_size(tmp_path):
     (data / 'annotations' / 'objects.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
     write(data / 'splits' / 'split-1.json', {'assignments': assignments})
     write(data / 'splits' / 'latest.json', {'path': 'splits/split-1.json', 'sha256': 'x'})
-    chosen = comma_trial.speed_frames(data, count=4)
+    assert 'frames/bottom.png' in [f['name'] for f in comma_trial.speed_frames(data)]
+    chosen = comma_trial.speed_frames(data, count=4, band=(1344, 416))
     assert [frame['name'] for frame in chosen] == ['frames/usual_test.png', 'frames/usual.png', 'frames/ai.png',
                                                    'frames/zz_same_drive.png']
     assert chosen[0]['speeds'] == [80.0] and chosen[0]['image'] == data / 'frames' / 'usual_test.png'

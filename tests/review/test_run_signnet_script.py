@@ -41,6 +41,7 @@ def test_the_training_is_unbuffered_and_logged(tmp_path):
     assert process.returncode == 0, process.stderr + process.stdout
     log = (tmp_path / 'data' / 'runs' / 'n1' / 'signnet.log').read_text()
     assert 'nnslr train-signnet PYTHONUNBUFFERED=1' in log and 'signnet epoch 1/40 ' in log
+    assert _after(_trainings(log)[0], '--band-width') == '896'
     assert not (tmp_path / 'data' / 'runs' / 'n1' / 'signnet.log.1').exists()
 
 
@@ -83,7 +84,7 @@ def test_the_two_stages_train_the_windows_first_then_ours_from_them(tmp_path):
     start.parent.mkdir()
     start.write_bytes(b'weights')
     process = run_script(tmp_path, env={'NNSLR_CUTTER_MAPILLARY': 'pretrain', 'NNSLR_CUTTER_PRETRAIN_EPOCHS': '7',
-                                        'NNSLR_CUTTER_INIT_FROM': str(start)})
+                                        'NNSLR_CUTTER_INIT_FROM': str(start), 'NNSLR_CUTTER_BAND': '1344x416'})
     assert process.returncode == 0, process.stderr + process.stdout
     run = tmp_path / 'data' / 'runs' / 'n1'
     log = (run / 'signnet.log').read_text()
@@ -98,6 +99,7 @@ def test_the_two_stages_train_the_windows_first_then_ours_from_them(tmp_path):
     # Both plans are checked first; the second one's without the weights the first stage has not made yet.
     checks = [line.split() for line in log.splitlines() if line.startswith('args: train-signnet --dry-run')]
     assert len(checks) == 2 and '--mapillary-only' in checks[0] and '--init-from' not in checks[1]
+    assert all(_after(args, '--band-width') == '1344' for args in [first, second, *checks])
     # Each training reads the plan its check wrote (#70), in a folder of the job's own, gone at the end.
     assert [_after(check, '--plan-out') for check in checks] == [_after(first, '--plan'), _after(second, '--plan')]
     assert _after(first, '--plan') != _after(second, '--plan')
@@ -135,7 +137,8 @@ def test_a_first_stage_trained_with_other_settings_is_refused(tmp_path):
     log = (stage.parent / 'signnet.log').read_text()
     assert f'skip trained: {stage}/result.json' in log and 'note:' not in log and len(_trainings(log)) == 1
     # Other epochs or another share: refused before anything is touched, the log too.
-    for changed in ({'NNSLR_CUTTER_PRETRAIN_EPOCHS': '9'}, {'NNSLR_CUTTER_MAPILLARY_SHARE': '50'}):
+    for changed in ({'NNSLR_CUTTER_PRETRAIN_EPOCHS': '9'}, {'NNSLR_CUTTER_MAPILLARY_SHARE': '50'},
+                    {'NNSLR_CUTTER_BAND': '1344x416'}):
         process = run_script(tmp_path, env={**env, **changed})
         assert process.returncode == 3 and 'was trained with other settings' in process.stderr
         assert 'remove pretrain/ or use the same settings' in process.stderr

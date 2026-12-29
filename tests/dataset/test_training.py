@@ -376,9 +376,11 @@ def test_the_signnet_dry_run_says_what_train_holds(tmp_path, capsys):
     # Fewer windows than one batch would train nothing (the loader drops a last smaller batch): stopped here.
     code, out = signnet("--mapillary", str(windows), "--mapillary-only", batch="16")
     assert code == 1 and json.loads(out.out)["trainable"] is False and "fewer than one batch of 16" in out.err
-    # The windows are the car's band: a band of other rows would cut them.
+    # Native resolution uses the top 416 rows of the same Mapillary windows.
     code, out = signnet("--mapillary", str(windows), "--band-width", "1344")
-    assert code == 2 and "the windows are the car's band" in out.err
+    assert code == 0, out.err
+    code, out = signnet("--mapillary", str(windows), "--band-width", "672")
+    assert code == 2 and "unsupported band" in out.err
     assert "torch" not in sys.modules
 
 

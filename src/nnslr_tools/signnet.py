@@ -24,12 +24,9 @@ A training cuts every frame's band once, before its first epoch, into data/deriv
 reads the bands ready instead of decoding every frame and resizing it, and the light of each band is set on the GPU,
 batch by batch. The bands are the very pixels of _band_of; only a train frame whose speed sign is drawn as an end of
 limit this time (synthetic_signs.SHARE of them) is decoded again, since the drawing is made on the whole frame.
-Then the train bands with their targets (both flips) and the validation bands are read once into memory (Resident,
-about 6 GB of RAM for our frames): an epoch's batches are gathered from there by a thread, into page-locked buffers,
-the mirror is made on the card, and only the frames drawn over go through the painter's processes; the validation
-of every epoch reads its bands from memory too (#70: an epoch's data and validation 3 to 4 s instead of 8.5, the card
-no longer waiting for the CPU). The recipe is the old loader's: the same order, flips, lights and drawings, drawn from seeded
-generators.
+Resident keeps targets for both flips in shared memory. It also keeps the training and validation images there at
+896 × 288. At 1344 × 416 the images stay in the band cache. A thread gathers each batch into a page-locked buffer;
+the card mirrors it. Only the frames drawn over go through the painter's processes.
 
 SignNet is the one cutter: the car runs it (sunnypilot's speed_limits/vision.py, mirrored by the CAR_* constants), and
 the server's chain (nnslr_tools.chain: Prepare's Our networks, mine-negatives, evaluate-chain) reads it the same way:
@@ -72,10 +69,9 @@ BAND_CACHE = Path('derived') / 'band-cache'
 BAND_CACHE_VERSION = 1
 # Boxes per frame the classifier after it can afford on the Adreno (about 5 ms a box).
 BOX_BUDGETS = (3, 5, 10)
-# The SignNet the car runs (sunnypilot/speed_limits/vision.py: SIGNNET_WIDTH x SIGNNET_HEIGHT, SIGNNET_STRIDE,
-# MAX_BOXES, MIN_BOX_SCORE): the band, stride and boxes of the cutter in use; "Train the cutter" trains this one
-# (the run on the car, 2026-10-28_1028-signnet-twothirds-s8-f1, had these fuse kernel and widths).
+# The default and supported bands of the car's SignNet (vision.SIGNNET_BANDS), in width, height order.
 CAR_BAND = (896, 288)
+CAR_BANDS = (CAR_BAND, (BAND_WIDTH, BAND_HEIGHT))
 CAR_STRIDE = 8
 CAR_FUSE_KERNEL = 1
 CAR_WIDTHS = (16, 24, 32, 48)
@@ -101,11 +97,10 @@ def band_size(band_width: int = BAND_WIDTH) -> tuple[int, int]:
 
 
 def fits_the_car(band, stride) -> bool:
-    """Whether a SignNet of this band [width, height] and stride runs on the car (vision.py takes CAR_BAND and
-    CAR_STRIDE only)."""
+    """Whether the car can prepare and decode this SignNet."""
     try:
-        return [int(v) for v in band] == list(CAR_BAND) and int(stride) == CAR_STRIDE
-    except (TypeError, ValueError):
+        return tuple(band) in CAR_BANDS and stride == CAR_STRIDE
+    except TypeError:
         return False
 
 
@@ -379,6 +374,11 @@ def _targets(frame: dict[str, Any], width: int, band_width: int, stride: int, fl
     """encode's targets of a frame's band, the band mirrored with ``flip`` (training: half of the times)."""
     boxes = band_boxes(frame['boxes'], width, band_width)
     ignore = band_boxes(frame.get('ignore_boxes') or [], width, band_width, ignore=True)
+    if band_width == BAND_WIDTH:
+        # A sign centred below the cut may still be partly visible, including on 432-row Mapillary windows.
+        bottom = BAND_HEIGHT * width / band_width
+        edges = [box for box in frame['boxes'] if box[1] < bottom <= (box[1] + box[3]) / 2]
+        ignore.extend(band_boxes(edges, width, band_width, ignore=True))
     if flip:
         boxes = [[band_width - x2, y1, band_width - x1, y2] for x1, y1, x2, y2 in boxes]
         ignore = [[band_width - x2, y1, band_width - x1, y2] for x1, y1, x2, y2 in ignore]
@@ -406,17 +406,21 @@ def _painted_item(frame: dict[str, Any], data_root: Path, stride: int, band_widt
 
 
 class Resident:
-    """The bands of a list of frames read once into memory (uint8, shared between processes), and with ``targets``
+    """The bands of a list of frames (shared uint8 tensors or the band cache), and with ``targets``
     encode's targets of each one for both flips (index 0 as it is, 1 mirrored; mask and weight are 0 or 1, kept as
-    uint8). A training reads its batches from here instead of a file a frame: the card no longer waits for the CPU
-    (#70)."""
+    uint8). Only the larger band reads the cached images one batch at a time."""
 
-    def __init__(self, frames: list[dict[str, Any]], stride: int, band_width: int, targets: bool):
+    def __init__(self, frames: list[dict[str, Any]], stride: int, band_width: int, targets: bool,
+                 cached: dict[str, Path], data_root: Path):
         torch, _ = _torch()
         band_w, band_h = band_size(band_width)
         n, height, width = len(frames), band_h // stride, band_w // stride
         self.frames = frames
-        self.bands = torch.empty((n, 3, band_h, band_w), dtype=torch.uint8).share_memory_()
+        self.image_shape = (3, band_h, band_w)
+        # At native width the bands alone exceed the server's shared memory. Keep the targets resident and
+        # gather already-cut images from the local cache into the same prefetched batches.
+        self.cached, self.data_root = cached, data_root
+        self.bands = None if band_width == BAND_WIDTH else torch.empty((n, *self.image_shape), dtype=torch.uint8).share_memory_()
         self.heat = self.shape = self.mask = self.weight = None
         if targets:
             self.heat = torch.empty((2, n, 1, height, width)).share_memory_()
@@ -428,15 +432,32 @@ class Resident:
         return len(self.frames)
 
     def bytes(self) -> int:
-        tensors = [self.bands] + ([self.heat, self.shape, self.mask, self.weight] if self.heat is not None else [])
-        return sum(t.numel() * t.element_size() for t in tensors)
+        return sum(t.numel() * t.element_size() for t in (self.bands, self.heat, self.shape, self.mask, self.weight)
+                   if t is not None)
+
+    def images(self, index, out=None):
+        torch, _ = _torch()
+        if self.bands is not None:
+            return torch.index_select(self.bands, 0, index, out=out)
+        if out is None:
+            out = torch.empty((len(index), *self.image_shape), dtype=torch.uint8)
+        for dest, row in zip(out, index.tolist()):
+            image, _ = _frame_band(self.frames[row], self.data_root, self.image_shape[2], self.cached)
+            dest.copy_(image)
+        return out
+
+    def batches(self, batch: int):
+        """Sequential validation batches, using views for bands already in memory."""
+        torch, _ = _torch()
+        for start in range(0, len(self), batch):
+            index = torch.arange(start, min(start + batch, len(self)))
+            yield (self.images(index) if self.bands is None else self.bands[start:start + batch]), index
 
     def batch(self, index, flip, out=None):
         """The bands of the frames ``index`` (not mirrored: the card does it), into ``out`` if given, and their targets
         for ``flip``."""
-        torch, _ = _torch()
         side = flip.long()
-        return (torch.index_select(self.bands, 0, index, out=out), self.heat[side, index], self.shape[side, index],
+        return (self.images(index, out), self.heat[side, index], self.shape[side, index],
                 self.mask[side, index].float(), self.weight[side, index].float())
 
 
@@ -460,8 +481,12 @@ def _fill(rows: range) -> None:
                                                     ('store', 'data_root', 'stride', 'band_width', 'cached'))
     for row in rows:
         frame = store.frames[row]
-        band, width = _frame_band(frame, data_root, band_width, cached)
-        store.bands[row] = band
+        if store.bands is None and frame['image_path'] in cached:
+            width = frame['width']
+        else:
+            band, width = _frame_band(frame, data_root, band_width, cached)
+            if store.bands is not None:
+                store.bands[row] = band
         if store.heat is not None:
             for side in (0, 1):
                 heat, shape, mask, weight = _targets(frame, width, band_width, stride, bool(side))
@@ -472,9 +497,12 @@ def _fill(rows: range) -> None:
 def resident(frames: list[dict[str, Any]], data_root: Path, stride: int, band_width: int,
              cached: dict[str, Path] | None, *, targets: bool, workers: int = 8) -> Resident:
     """The Resident of ``frames``, filled by ``workers`` forked processes (before any network is on the GPU)."""
-    store = Resident(frames, stride, band_width, targets)
+    cached = cached or {}
+    store = Resident(frames, stride, band_width, targets, cached, data_root)
+    if store.bands is None and not targets:
+        return store
     _FILLING.update(store=store, data_root=Path(data_root), stride=stride, band_width=band_width,
-                    cached=cached or {})
+                    cached=cached)
     try:
         size = max(1, -(-len(frames) // max(workers * 4, 1)))
         chunks = [range(start, min(start + size, len(frames))) for start in range(0, len(frames), size)]
@@ -632,7 +660,7 @@ def measure(model, frames: list[dict], data_root: Path, stride: int, device, *, 
     or the found box's centre on the reviewed box and its size 0.5 to 2 times it), fairer to the far, small signs. A
     box found on an ignore box of the frame (a switched-off display) is dropped before any of them: neither found nor
     false. ``cached``: band_cache's files, the bands read from there; ``store``: the frames' Resident, the bands read
-    from memory (a training's validation, every epoch), without new processes. ``clean``: indexes of ``frames``
+    in batches (a training's validation, every epoch), without new processes. ``clean``: indexes of ``frames``
     (start_lineage.account: the validation frames no ancestor of the start trained on, #104); the same measures on
     those alone come back under ``clean``, from the one pass over the frames."""
     torch, _ = _torch()
@@ -640,8 +668,7 @@ def measure(model, frames: list[dict], data_root: Path, stride: int, device, *, 
 
     from nnslr_tools.evaluation import detector_size_metrics, score_frame
     if store is not None:
-        loader = ((store.bands[start:start + batch], torch.arange(start, min(start + batch, len(frames))))
-                  for start in range(0, len(frames), batch))
+        loader = store.batches(batch)
     else:
         loader = DataLoader(_dataset(frames, data_root, band_width=band_width, cached=cached), batch_size=batch,
                             shuffle=False, num_workers=workers, pin_memory=torch.device(device).type == 'cuda')
@@ -759,8 +786,8 @@ def signnet_start(path: Path, *, widths, stride: int, fuse_kernel: int, band_wid
     """The weights of a finished SignNet to start from (nnslr train-signnet --init-from) and what result.json records
     of it: its file and sha256, its run (start_run), the epoch, split and families it learnt, and whether it learnt
     the Mapillary windows (its own 'mapillary' and 'mapillary_only', so the lineage survives the start). The heat says
-    "a sign is here" whatever the families, so a start of any families fits; its widths, grid, fuse convolution and
-    band must be this network's (every layer is copied as it is)."""
+    "a sign is here" whatever the families. This fully convolutional network can switch between the two car
+    bands without changing any layer; widths, grid and fuse convolution must still match."""
     torch, _ = _torch()
     from nnslr_tools.exporting import sha256_file
     path = Path(path)
@@ -770,6 +797,8 @@ def signnet_start(path: Path, *, widths, stride: int, fuse_kernel: int, band_wid
     wanted = {'widths': list(widths), 'stride': stride, 'fuse kernel': fuse_kernel, 'band': list(band_size(band_width))}
     found = {'widths': saved.get('widths'), 'stride': saved.get('stride'), 'fuse kernel': saved.get('fuse_kernel', 3),
              'band': saved.get('band')}
+    if fits_the_car(found['band'], stride) and fits_the_car(wanted['band'], stride):
+        del wanted['band']
     different = [f'{key} {found[key]} (this run {wanted[key]})' for key in wanted if found[key] != wanted[key]]
     if different:
         raise ValueError(f'the start is another network: {", ".join(different)}: {path}')
@@ -828,8 +857,8 @@ def train_signnet(plan: dict[str, Any], data_root: Path, run_dir: Path, *, width
     with a lineage that cannot be followed it chooses too, and nothing is measured apart. The log and
     ``start_lineage`` say why. A start whose ancestors trained on none of these frames changes nothing.
 
-    The train and validation bands are read once into memory (Resident) before the first epoch, and every batch comes
-    from there: only the frames drawn over with an end of limit in an epoch are cut again, on ``workers`` processes,
+    The train and validation bands are cached (Resident) before the first epoch, and every batch comes from there:
+    only the frames drawn over with an end of limit in an epoch are cut again, on ``workers`` processes,
     ahead of their batch (#70). ``device``: the card, never the CPU on its own (a test passes 'cpu' itself); without
     one it stops before writing anything."""
     if not plan.get('trainable'):
@@ -866,7 +895,8 @@ def train_signnet(plan: dict[str, Any], data_root: Path, run_dir: Path, *, width
     started = time.monotonic()
     store = resident(train_frames, data_root, stride, band_width, cached, targets=True, workers=workers)
     checking = resident(validation, data_root, stride, band_width, cached, targets=False, workers=workers)
-    print(f"in memory: {len(store)} train bands with their targets, {len(checking)} validation bands, "
+    storage = 'bands on disk, targets in memory' if store.bands is None else 'in memory'
+    print(f"{storage}: {len(store)} train bands with their targets, {len(checking)} validation bands, "
           f"{round((store.bytes() + checking.bytes()) / 1e6)} MB, {time.monotonic() - started:.1f}s",
           file=sys.stderr, flush=True)
     paintable = {index for index, frame in enumerate(train_frames) if _paintable(frame)}
@@ -898,7 +928,7 @@ def train_signnet(plan: dict[str, Any], data_root: Path, run_dir: Path, *, width
     # The batches made ahead of the one in use, and the buffers of their bands: ``ahead`` waiting, one being made,
     # the one in use (the copy to the card of the one before it is done: value.item() waits for it), and one spare.
     ahead = 4
-    pinned = [torch.empty((batch, *store.bands.shape[1:]), dtype=torch.uint8).pin_memory()
+    pinned = [torch.empty((batch, *store.image_shape), dtype=torch.uint8).pin_memory()
               for _ in range(ahead + 3)] if device.type == 'cuda' else None
     scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=learning_rate, total_steps=epochs * steps)
     best, best_epoch, history = -1.0, -1, []

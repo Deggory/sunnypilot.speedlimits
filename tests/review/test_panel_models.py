@@ -645,6 +645,7 @@ def test_signnet_is_the_cutter_in_use_when_it_fits_the_car(root, models):
     make_signnet(root, 's2', share=0.25)
     make_signnet(root, 's3', finished=False)
     make_signnet(root, 'wide', band=[1344, 416])
+    make_signnet(root, 'tall', band=[1344, 432])
     make_signnet(root, 'fine', stride=4)
     cutters = {entry['id']: entry for entry in by_role(models.index())['cutter']['versions']}
     signnet = cutters['cutter:s1/signnet']
@@ -672,9 +673,9 @@ def test_signnet_is_the_cutter_in_use_when_it_fits_the_car(root, models):
     assert cutters['cutter:r1/detector']['kind'] == 'detector'
     # Not finished, not the car's band or grid, an old Detector: listed, never chosen.
     reasons = {'s3': ('not_finished', 'Not finished.', 'not finished'),
-               'wide': ('not_for_the_car', 'Not the comma’s 896 × 288 band at stride 8: it cannot run on the car.',
+               'tall': ('not_for_the_car', 'The comma needs 896 × 288 or 1344 × 416 at stride 8.',
                         'not the comma’s band or grid, to compare'),
-               'fine': ('not_for_the_car', 'Not the comma’s 896 × 288 band at stride 8: it cannot run on the car.',
+               'fine': ('not_for_the_car', 'The comma needs 896 × 288 or 1344 × 416 at stride 8.',
                         'not the comma’s band or grid, to compare')}
     for run, (reason, text, detail) in reasons.items():
         entry = cutters[f'cutter:{run}/signnet']
@@ -687,7 +688,10 @@ def test_signnet_is_the_cutter_in_use_when_it_fits_the_car(root, models):
     assert (error.value.status, error.value.reason) == (409, 'compare_only')
     assert not (root / 'models').exists()
 
-    # The one of the car's band and grid: written, read back, the cutter in use.
+    assert cutters['cutter:wide/signnet']['selectable']
+    models.set_active('cutter', 'cutter:wide/signnet', who='admin', via='sign-in')
+    assert models.in_use('cutter')[0]['input_size'] == '1344x416'
+    # Switching back to an existing cutter still works.
     entry = models.set_active('cutter', 'cutter:s1/signnet', who='admin', via='sign-in')
     assert json.loads((root / 'models/active.json').read_text())['cutter'] == entry
     active, problem = models.read_active()

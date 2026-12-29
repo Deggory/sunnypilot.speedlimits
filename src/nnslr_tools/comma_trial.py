@@ -55,6 +55,7 @@ from nnslr_tools.car_release import (
 )
 from nnslr_tools import car_settings
 from nnslr_tools.model_roles import _sha256
+from nnslr_tools.signnet import CAR_BAND
 from nnslr_tools.sign_types import HOURS_CLASS, WET_CLASS
 
 TRY_SCRIPT = 'scripts/try_on_comma.sh'
@@ -257,6 +258,13 @@ def _fits(actual: list, wanted: list) -> bool:
     return len(actual) == len(wanted) and all(not isinstance(a, int) or a == w for a, w in zip(actual, wanted))
 
 
+def _finder_band(vision, finder: dict) -> tuple[int, int]:
+    """Use the installed build's validation. Older builds always prepare their fixed-size band."""
+    if hasattr(vision, 'signnet_band'):
+        return vision.signnet_band(finder)
+    return int(vision.SIGNNET_WIDTH), int(vision.SIGNNET_HEIGHT)
+
+
 def contract_problems(vision, folder: Path, networks: dict, *, supports_classifier_country: bool = False) -> list[str]:
     """Where the export does not fit the comma's code (empty: it fits). networks: the ONNX of each, as Onnx."""
     import numpy as np
@@ -266,8 +274,11 @@ def contract_problems(vision, folder: Path, networks: dict, *, supports_classifi
         return [f"the comma's vision.py has no {', '.join(missing)}"]
     finder = json.loads((folder / (FILES['finder'] + '.contract.json')).read_text(encoding='utf-8'))
     reader = json.loads((folder / (FILES['classifier'] + '.contract.json')).read_text(encoding='utf-8'))
-    width, height, stride, size = (int(vision.SIGNNET_WIDTH), int(vision.SIGNNET_HEIGHT), int(vision.SIGNNET_STRIDE),
-                                   int(vision.CLASSIFIER_SIZE))
+    try:
+        width, height = _finder_band(vision, finder)
+    except (KeyError, TypeError, ValueError):
+        return ['the comma does not support this SignNet band or output grid']
+    stride, size = int(vision.SIGNNET_STRIDE), int(vision.CLASSIFIER_SIZE)
     problems = []
     band = [1, 3, height, width]
     if _ints((finder.get('input') or {}).get('shape')) != band or not _fits(networks['finder'].inputs[0][1], band):
@@ -326,7 +337,7 @@ def contract_problems(vision, folder: Path, networks: dict, *, supports_classifi
     return problems
 
 
-def speed_frames(root: Path, count: int = FRAMES) -> list[dict]:
+def speed_frames(root: Path, count: int = FRAMES, *, band: tuple[int, int] = CAR_BAND) -> list[dict]:
     """Reviewed frames with one confirmed speed, on signs of a usual size, for the reading check: frames of the test
     partition first (the networks never trained on them), reviewed by a person first, every speed sign whole in the
     frame and in the band SignNet reads, the widest 36 to 72 px (a sign at a usual distance: neither far nor right
@@ -361,9 +372,9 @@ def speed_frames(root: Path, count: int = FRAMES) -> list[dict]:
             'position': row,
             'width': 0.0, 'fits': True, 'test': assignments.get(row.get('annotation_id')) == 'test',
             'person': (row.get('provenance') or {}).get('label_basis') == 'human_review'})
-        # Every speed sign of the frame: a number, whole in the frame, in the band (288 rows of it scaled to 896).
+        # Every speed sign must fit in this cutter's top band.
         if not isinstance(value, int) or isinstance(value, bool) or not width \
-                or y2 > 288 * width / 896 or x1 <= 2 or x2 >= width - 2:
+                or y2 > band[1] * width / band[0] or x1 <= 2 or x2 >= width - 2:
             frame['fits'] = False
             continue
         frame['speeds'].add(float(value))
@@ -408,7 +419,7 @@ def nv12_of(rgb):
     return (np.clip(np.rint(y), 0, 255).astype(np.uint8), np.clip(np.rint(uv), 0, 255).astype(np.uint8))
 
 
-def read_frames(vision, folder: Path, frames: list[dict], networks: dict) -> list[dict]:
+def read_frames(vision, folder: Path, frames: list[dict], networks: dict, band_size: tuple[int, int]) -> list[dict]:
     """The comma's read_signs on each frame, with both networks: what it reads, and whether the confirmed speed is
     among it."""
     from PIL import Image
@@ -420,7 +431,8 @@ def read_frames(vision, folder: Path, frames: list[dict], networks: dict) -> lis
     for frame in frames:
         with Image.open(frame['image']) as image:
             y, uv = nv12_of(image.convert('RGB'))
-        band = vision.SignNetInput(y.shape[1], y.shape[0])
+        band = vision.SignNetInput(y.shape[1], y.shape[0], band_size) if hasattr(vision, 'signnet_band') else \
+            vision.SignNetInput(y.shape[1], y.shape[0])
         classifier = network_for_country(networks['classifier'], codes, frame.get('country'))
         signs = vision.read_signs(y, uv, band, networks['finder'], classifier, classes)
         read = sorted({float(sign['speed']) for sign in signs if sign.get('speed') is not None})
@@ -438,13 +450,14 @@ def check_networks(root: Path, vision_path: Path, folder: Path, *, say: Callable
     problems = contract_problems(vision, folder, networks, supports_classifier_country=supports_classifier_country)
     if problems:
         raise CommaError('these networks do not fit the build on the comma: ' + '; '.join(problems) + f'; {BUILD_NEEDED}')
-    say(f'contracts: SignNet {vision.SIGNNET_HEIGHT} x {vision.SIGNNET_WIDTH}, grid {vision.SIGNNET_STRIDE} px; '
+    band = _finder_band(vision, json.loads((folder / (FILES['finder'] + '.contract.json')).read_text('utf-8')))
+    say(f'contracts: SignNet {band[0]} x {band[1]}, grid {vision.SIGNNET_STRIDE} px; '
         f'classifier {vision.CLASSIFIER_SIZE} x {vision.CLASSIFIER_SIZE}, its classes read as the comma reads them')
-    frames = speed_frames(root) if frames is None else frames
+    frames = speed_frames(root, band=band) if frames is None else frames
     if len(frames) < FRAMES:
         raise CommaError(f'fewer than {FRAMES} reviewed frames with a confirmed speed sign to check them on')
     try:
-        readings = read_frames(vision, folder, frames, networks)
+        readings = read_frames(vision, folder, frames, networks, band)
     except Exception as error:  # the comma's code failing on them is the reason to refuse
         raise CommaError(f"the comma's read_signs fails with these networks: {type(error).__name__}: {error}; "
                          f'{BUILD_NEEDED}') from error

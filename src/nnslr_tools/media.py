@@ -38,6 +38,20 @@ FULL_SUFFIX = ".full.jpg"
 FULL_JPEG_QUALITY = "3"
 
 
+def half_nv12(y, uv):
+    """The standard camera planes from a full recording. Average 2×2 per channel, keeping U and V separate."""
+    import numpy as np
+
+    def half(plane):
+        total = np.add(plane[::2, ::2], plane[1::2, ::2], dtype=np.uint16)
+        total += plane[::2, 1::2]
+        total += plane[1::2, 1::2]
+        return ((total + 2) // 4).astype(np.uint8)
+
+    chroma = half(uv.reshape(uv.shape[0], -1, 2))
+    return half(y), chroma.reshape(uv.shape[0] // 2, -1)
+
+
 class MediaToolError(RuntimeError):
     """Stable local-media failure with a machine-readable reason."""
 

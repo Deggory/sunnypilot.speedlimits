@@ -2,9 +2,8 @@
 set -euo pipefail
 
 # The portal's "Train the cutter": one SignNet, the cutter the comma runs (nnslr_tools.signnet), trained with the
-# car's setup so the car can load it as it is: the top band of the frame at 896 x 288, a grid of 8 pixels, the
-# fuse convolution 1 x 1, channels 16,24,32,48 (the car's vision.py only runs that input and that grid; the run on
-# the car, 2026-10-28_1028-signnet-twothirds-s8-f1, was trained so). The best epoch is the one with the best
+# car's setup: the top band of the frame at 896 x 288 or 1344 x 416, a grid of 8 pixels, the
+# fuse convolution 1 x 1, channels 16,24,32,48. The best epoch is the one with the best
 # validation recall in the 5 best boxes of a frame (the car keeps 5); that epoch is then measured on validation
 # and test (result.json).
 #
@@ -27,6 +26,7 @@ set -euo pipefail
 # before is moved to signnet.log.1 (replacing an older one), so the new run's epochs never mix with the old ones.
 #
 # Environment: NNSLR_GPU_INDEX (default 0), NNSLR_DATASET_KIND (gold), NNSLR_GPU_VENV (.venv-gpu),
+# NNSLR_CUTTER_BAND (896x288 by default or 1344x416, for both stages),
 # NNSLR_CUTTER_FAMILIES (all: the speed signs and the other traffic signs; speed: the speed signs only),
 # NNSLR_SIGNNET_EPOCHS (40), NNSLR_SIGNNET_BATCH (16), NNSLR_SIGNNET_LEARNING_RATE (0.003), NNSLR_NUM_WORKERS (half the
 # cores, 4 to 16) (the portal sets those changed in Train › Cutter › Settings, nnslr_tools.train_settings),
@@ -52,9 +52,12 @@ BATCH="${NNSLR_SIGNNET_BATCH:-16}"
 CORES="$(nproc 2>/dev/null || echo 8)"
 WORKERS_DEFAULT=$(( CORES / 2 < 4 ? 4 : (CORES / 2 > 16 ? 16 : CORES / 2) ))
 NUM_WORKERS="${NNSLR_NUM_WORKERS:-$WORKERS_DEFAULT}"
-# The car's setup (nnslr_tools.signnet CAR_BAND, CAR_STRIDE, CAR_FUSE_KERNEL, CAR_WIDTHS; the comma's vision.py).
-BAND_WIDTH=896
-BAND_HEIGHT=288
+# The car's setup (nnslr_tools.signnet CAR_BANDS, CAR_STRIDE, CAR_FUSE_KERNEL, CAR_WIDTHS; the comma's vision.py).
+BAND="${NNSLR_CUTTER_BAND:-896x288}"
+case "$BAND" in
+  896x288|1344x416) BAND_WIDTH="${BAND%x*}"; BAND_HEIGHT="${BAND#*x}" ;;
+  *) echo "error: NNSLR_CUTTER_BAND must be 896x288 or 1344x416" >&2; exit 2 ;;
+esac
 STRIDE=8
 FUSE_KERNEL=1
 WIDTHS=16,24,32,48

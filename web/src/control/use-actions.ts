@@ -5,6 +5,7 @@ import type {ActionName, ActionOptions, ActionState, Job, PipelineAction, Starte
 import {askConfirm, type ConfirmOptions} from '../composables/confirm';
 import {toast} from '../composables/toast';
 import {regionWords} from './mapillary';
+import {cutterTime} from './cutter-choices';
 import type {InjectionKey} from 'vue';
 
 /** The resume() of the control app, for the job cards (provided by ControlApp.vue). */
@@ -33,15 +34,14 @@ function question(name: ActionName, state: ActionState, start: TrainingStart | n
     const what = options?.families === 'speed' ? 'the speed signs only' : 'the speed signs and the other signs';
     const where = options?.region && options.region !== 'all' ? ' taken in ' + regionWords(options.region) : '';
     const share = options?.share && options.share !== '100' ? options.share + ' % of the' : 'the';
-    const time = options?.mapillary === 'on' ? 'about two hours' : options?.mapillary === 'pretrain' ? 'about three hours'
-      : 'about 80 minutes';
+    const band = (options?.size ?? '896x288').replace('x', ' × ');
     const mapillary = options?.mapillary === 'on' ? ' The speed signs of ' + share + ' Mapillary windows' + where
       + ' join its training frames, at most as many as ours (Settings), not its measures.'
       : options?.mapillary === 'pretrain' ? ' It first learns on ' + share + ' Mapillary windows' + where
         + ' alone, then on our drives from there: two trainings, not its measures.' : '';
     return {title: 'Train the cutter?', action: 'Start training',
       text: 'Trains SignNet, the cutter the comma runs, then measures it on validation and test. It finds ' + what
-        + ' in the 896 × 288 band at the top of the frame: ' + time + ' on the GPU. Its run is a new one, named by '
+        + ' in the ' + band + ' band at the top of the frame. ' + cutterTime(options ?? {}) + '. Its run is a new one, named by '
         + 'the time it starts.' + mapillary};
   }
   if (name === 'mapillary_windows') {

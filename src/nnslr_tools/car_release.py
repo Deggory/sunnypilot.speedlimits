@@ -19,7 +19,7 @@ comma downloads replaced by a SignNet of this server, the classifier in use and 
 scripts/send_to_car.sh runs it, then moves the models submodule of the sunnypilot speed-limits branch (step 4) and
 builds cristianku/openpilot psa-torque-sunny-testing (step 5). Nothing from a request reaches a path unchecked: the
 SignNet is a run name of the Models tab, the classifier an id of the Models tab. Only a SignNet of the car's band and
-grid goes (nnslr_tools.signnet.fits_the_car: the 896 x 288 band at stride 8 the comma's vision.py runs).
+grid goes (nnslr_tools.signnet.fits_the_car: either supported band at stride 8).
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ from nnslr_tools.model_roles import (
 )
 from nnslr_tools.runs import RUN_NAME, RunsIndex
 from nnslr_tools.sign_types import class_hours, class_parts
-from nnslr_tools.signnet import CAR_BAND, CAR_STRIDE
+from nnslr_tools.signnet import CAR_BAND, CAR_BANDS, CAR_STRIDE
 
 CAR_SCRIPT = 'scripts/send_to_car.sh'
 # The clones and the build, as scripts/send_to_car.sh finds them (the same variables, the same defaults).
@@ -74,6 +74,7 @@ COUNTRY_POLICY = {'gps_max_age_s': 5, 'gps_max_accuracy_m': 50, 'border_margin_m
 # What gives a brain trained with the map's limit its input on the car (#85): the daemon of the pushed branch.
 CAR_BRANCH = 'origin/speed-limits'
 CAR_DAEMON = 'openpilot/sunnypilot/speed_limits/speedvisiond.py'
+CAR_PIPELINE = 'openpilot/sunnypilot/speed_limits/pipeline.py'
 CAR_MAP_SERVICE = 'liveMapDataSP'
 # The car's reader of the brain, and the word of its contract that tells it to give the boxes of every sign read.
 CAR_BRAIN = 'openpilot/sunnypilot/speed_limits/brain.py'
@@ -212,6 +213,25 @@ def car_reads_classifier_country(clone: Path | None = None) -> bool:
     return 'classifier_countries' in source
 
 
+def _check_cutter_contract(contract: dict, expected: str) -> None:
+    """Refuse a malformed export or a wide cutter with a fixed-size car pipeline, before publishing any files."""
+    try:
+        shape, grid = contract['input']['shape'], contract['output']['shape']
+        band = next((w, h) for w, h in CAR_BANDS if shape == [1, 3, h, w])
+    except (KeyError, TypeError, StopIteration) as exc:
+        raise ValueError('unsupported SignNet input or output grid in the exported contract') from exc
+    width, height = band
+    if contract.get('stride') != CAR_STRIDE or grid != [1, 5, height // CAR_STRIDE, width // CAR_STRIDE]:
+        raise ValueError('unsupported SignNet input or output grid in the exported contract')
+    if expected != f'{width}x{height}':
+        raise ValueError(f'the exported SignNet is {width}x{height}, the selected cutter is {expected}')
+    if band != CAR_BAND:
+        clone = Path(os.environ.get(SUNNYPILOT_CLONE_ENV) or SUNNYPILOT_CLONE)
+        source = _git(clone, 'show', f'{CAR_BRANCH}:{CAR_PIPELINE}')
+        if 'files.finder_band' not in source:
+            raise ValueError('the pushed Sunnypilot speed-limits branch does not support the 1344 × 416 cutter yet')
+
+
 def car_gives_every_box(clone: Path | None = None) -> bool:
     """Whether the comma gives a brain the boxes of every sign read, those of another road too, when its contract asks
     (step.other_road_boxes)."""
@@ -281,9 +301,9 @@ def choose(root: Path, signnet: Any = None, classifier: Any = None, *, brain_on_
         raise ValueError(f'the SignNet of {signnet} has not finished its training')
     if not finder.get('fits_the_car'):
         size = (finder.get('input_size') or '?').replace('x', ' x ')
+        supported = ' or '.join(f'{w} x {h}' for w, h in CAR_BANDS)
         raise ValueError(f'the SignNet of {signnet} is {size} at stride {finder.get("stride")}: the comma runs '
-                         f'{CAR_BAND[0]} x {CAR_BAND[1]} at stride {CAR_STRIDE} (its vision.py), so it cannot go on '
-                         'the car')
+                         f'{supported} at stride {CAR_STRIDE}')
     if classifier is None:
         chosen, why = index.in_use('classifier')
         if chosen is None:
@@ -304,6 +324,7 @@ def choose(root: Path, signnet: Any = None, classifier: Any = None, *, brain_on_
         if weights is None:
             raise ValueError(f'{entry["id"]} has no weights on this server')
         found[network] = {'id': entry['id'], 'run': entry['run'], 'weights': weights}
+    found['finder']['input_size'] = finder['input_size']
     found['decider'] = _decider(runs, index, decider)
     found['brain'] = _brain(Path(root), runs, index, brain_on_car) if brain else None
     _check_plates(runs, found, chosen)
@@ -557,6 +578,8 @@ def publish(models: Path, chosen: dict, folder: Path, exported: dict, *, today: 
     models = Path(models)
     from nnslr_tools.reader_country import contract_codes
 
+    finder = json.loads((folder / (FILES['finder'] + '.contract.json')).read_text(encoding='utf-8'))
+    _check_cutter_contract(finder, chosen['finder']['input_size'])
     contract = json.loads((folder / (FILES['classifier'] + '.contract.json')).read_text(encoding='utf-8'))
     classifier_country = bool(contract_codes(contract))
     if classifier_country and not car_reads_classifier_country():

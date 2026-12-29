@@ -1909,8 +1909,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_signnet.add_argument("--families", default="all", choices=("all", "speed"), help="speed or all, as the cutter")
     p_signnet.add_argument("--mapillary", default=None,
                            help="add the train windows of the Mapillary Traffic Sign Dataset (nnslr mapillary-windows: "
-                                "<data root>/external/mapillary/windows.jsonl) to our train frames; they are the car's "
-                                "band, so --band-width 896 or a width with the same rows")
+                                "<data root>/external/mapillary/windows.jsonl) to our train frames; --band-width 896 "
+                                "scales the whole window, 1344 takes its top 416 rows")
     p_signnet.add_argument("--mapillary-region", default="all",
                            help="the Mapillary windows of these continents (europe, north_america...) or countries "
                                 "(CH, DE...), comma-separated, by the photos' positions (nnslr mapillary-locations); "
@@ -1933,15 +1933,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_signnet.add_argument("--widths", default=car_widths,
                            help=f"channels at strides 2,4,8,16 (default {car_widths}, the car's)")
     p_signnet.add_argument("--band-width", type=int, default=signnet_settings.CAR_BAND[0],
-                           help="the band's width in pixels: 1344 full resolution, 896 two thirds (default, the "
-                                "car's: only 896 with stride 8 runs on the comma), 672 half")
+                           help="the band's width in pixels: 896 (default) or 1344 at stride 8 for the car; "
+                                "other widths such as 672 for experiments")
     p_signnet.add_argument("--epochs", type=int, default=40)
     p_signnet.add_argument("--batch", type=int, default=16)
     p_signnet.add_argument("--learning-rate", type=float, default=3e-3)
     p_signnet.add_argument("--workers", type=int, default=8)
     p_signnet.add_argument("--init-from", default=None,
-                           help="a finished SignNet's signnet-best.pt to go on from (the same widths, grid, fuse and "
-                                "band), instead of random weights")
+                           help="a finished SignNet's signnet-best.pt (same channels, grid and fuse; the two car "
+                                "resolutions are interchangeable), instead of random weights")
     p_signnet.add_argument("--data-root", help="default: NNSLR_DATA_ROOT or <repo>/data")
     p_signnet.add_argument("--dry-run", action="store_true",
                            help="build the plan only (no torch): one JSON line with its frames and boxes by split")
@@ -3236,14 +3236,11 @@ def _cmd_train_signnet(args: argparse.Namespace) -> int:
                          "which takes them all")
     if args.mapillary:
         from nnslr_tools.mtsd_windows import WINDOW
-        from nnslr_tools.signnet import CAR_BAND
+        from nnslr_tools.signnet import CAR_BANDS
         band = band_size(args.band_width)
-        # A window is the frame's top 1344x432 pixels, the car's band exactly: a band of other rows would cut the
-        # bottom of every window (its signs there learnt as background) or pad it.
-        if band[1] * WINDOW[0] != WINDOW[1] * band[0]:
-            raise ValueError(f"--mapillary: the windows are the car's band ({CAR_BAND[0]}x{CAR_BAND[1]}, the frame's top "
-                             f"{WINDOW[0]}x{WINDOW[1]}); --band-width {args.band_width} makes a {band[0]}x{band[1]} "
-                             "band of other rows")
+        # The default uses all 432 rows. The wider band takes the first 416 (signnet._targets handles the edge).
+        if band not in CAR_BANDS and band[1] * WINDOW[0] != WINDOW[1] * band[0]:
+            raise ValueError(f"--mapillary: unsupported band {band[0]}x{band[1]} for {WINDOW[0]}x{WINDOW[1]} windows")
     if args.plan_out and not args.dry_run:
         raise ValueError("--plan-out writes the plan of a --dry-run: add --dry-run, or --plan to read one")
     dataset = Path(args.dataset or root / "annotations" / "objects.jsonl")

@@ -548,7 +548,12 @@ def test_a_chosen_classifier_is_part_of_the_readings_fingerprint(tmp_path):
     other.write_bytes(b'another classifier')
     assert signs.network_paths(package, other)['classifier'] == other
     assert signs.fingerprint(package) != signs.fingerprint(package, other)
-    assert signs.fingerprint(package)["version"] == signs.CACHE_VERSION == 5
+    contract = package / 'models' / 'signnet.onnx.contract.json'
+    contract.write_text('{"stride": 8}')
+    stamp = signs.fingerprint(package)
+    assert stamp["version"] == signs.CACHE_VERSION == 6
+    contract.write_text('{"stride": 4}')
+    assert signs.fingerprint(package) != stamp
 
 
 def test_the_readings_go_by_the_settings_of_the_release(tmp_path):
@@ -1188,13 +1193,45 @@ def test_a_drive_read_to_the_end_is_kept_when_a_later_one_fails(tmp_path, monkey
     assert signs.load_signs(tmp_path, 'second') is None
 
 
+@pytest.mark.parametrize('band', [(896, 288), (1344, 416)])
+def test_hd_sign_reading_keeps_the_full_crop_and_standard_box_coordinates(monkeypatch, band):
+    import io
+    from contextlib import nullcontext
+
+    from nnslr_tools import road_type_signs as signs
+
+    def read_signs(y, uv, signnet_input, finder, classifier, classes, full):
+        assert signnet_input == (16, 16, band)
+        assert full[0].shape == (32, 32) and tuple(full[0][0, :2]) == (0, 100)
+        assert y.shape == (16, 16) and y[0, 0] == 50
+        assert tuple(full[1][0, :4]) == (10, 220, 20, 230) and tuple(uv[0, :2]) == (15, 225)
+        return [{'class': 'maximum_speed:80', 'confidence': 0.95, 'box': (4, 2, 12, 10)}]
+
+    def planes(data, width, height, stride, offset):
+        return data[:offset].reshape(height, width), data[offset:].reshape(height // 2, width)
+
+    vision = SimpleNamespace(SignNetInput=lambda w, h, b: (w, h, b), read_signs=read_signs, nv12_planes=planes,
+                             MIN_CONFIDENCE=0.8)
+    frame = bytes([0, 100]) * 512 + bytes([10, 220, 20, 230]) * 128
+    monkeypatch.setattr(signs, 'FULL_SIZE', (32, 32))
+    monkeypatch.setattr(signs, 'FRAME_SIZE', (16, 16))
+    monkeypatch.setattr(signs, '_video_size', lambda path: signs.FULL_SIZE)
+    monkeypatch.setattr(signs, '_WORKER', {'vision': vision, 'finder': SimpleNamespace(gpu=True), 'classifier': None,
+                                           'classes': None, 'nvdec': True, 'finder_band': band})
+    monkeypatch.setattr(signs.subprocess, 'Popen', lambda *a, **kw: nullcontext(SimpleNamespace(stdout=io.BytesIO(frame))))
+    result = signs.read_segment(('fake', 0, None))
+    assert result['frames'] == 1 and result['boxes'] == [[[4, 2, 12, 10]]]
+
+
 def test_the_processes_take_the_cards_in_turn(tmp_path, monkeypatch):
     import multiprocessing
     import os
     from nnslr_tools import road_type_signs as signs
     monkeypatch.setattr(signs, 'network_paths', lambda package, classifier=None, models=None: {'finder': tmp_path / 'finder',
                                                                                   'classifier': tmp_path / 'classifier'})
-    monkeypatch.setattr(signs, 'load_vision', lambda package, models=None: None)
+    (tmp_path / 'finder.contract.json').write_text('{"input": {"shape": [1, 3, 416, 1344]}}')
+    vision = SimpleNamespace(signnet_band=lambda contract: tuple(contract['input']['shape'][3:1:-1]))
+    monkeypatch.setattr(signs, 'load_vision', lambda package, models=None: vision)
     monkeypatch.setattr(signs, '_Network', lambda path, gpu: None)
     monkeypatch.setattr(signs, 'classifier_classes', lambda path: [])
     monkeypatch.setattr(signs, '_WORKER', {})
@@ -1204,6 +1241,7 @@ def test_the_processes_take_the_cards_in_turn(tmp_path, monkeypatch):
     seen = []
     for _ in range(3):
         signs._worker_start(str(tmp_path), True, None, ['0', '1'], turn)
+        assert signs._WORKER['finder_band'] == (1344, 416)
         seen.append(os.environ['CUDA_VISIBLE_DEVICES'])
     assert seen == ['0', '1', '0'] and os.environ['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
     # Without cards a process stays on those it was started with.
@@ -1270,16 +1308,17 @@ def test_a_segment_read_keeps_the_boxes_and_the_brain_pictures(tmp_path, monkeyp
                     '-pix_fmt', 'yuv420p', '-x265-params', 'log-level=error', str(video)], check=True)
     frames = []
 
-    def read_signs(y, uv, signnet_input, finder, classifier, classes):
+    def read_signs(y, uv, signnet_input, finder, classifier, classes, full):
+        assert full is None
         frames.append(car.BrainInput(64, 36).planes(y, uv).transpose(1, 2, 0))
         return [{'class': 'maximum_speed:80', 'confidence': 0.9, 'box': (1.234, 2.0, 30.5, 31.0)},
                 {'class': signs.NOT_A_SIGN, 'confidence': 0.99, 'box': (0, 0, 1, 1)},
                 {'class': 'maximum_speed:50', 'confidence': 0.2, 'box': (0, 0, 2, 2)}]
 
-    Vision = SimpleNamespace(MIN_CONFIDENCE=car.MIN_CONFIDENCE, SignNetInput=lambda width, height: None,
+    Vision = SimpleNamespace(MIN_CONFIDENCE=car.MIN_CONFIDENCE, SignNetInput=lambda width, height, band: None,
                              BrainInput=car.BrainInput, nv12_planes=car.nv12_planes, read_signs=read_signs)
     monkeypatch.setattr(signs, '_WORKER', {'vision': Vision, 'finder': SimpleNamespace(gpu=False), 'classifier': None,
-                                           'classes': None, 'nvdec': False})
+                                           'classes': None, 'nvdec': False, 'finder_band': (896, 288)})
     monkeypatch.setattr(signs, '_video_size', lambda path: (64, 36))
     path = signs.picture_path(tmp_path, 'drive', 3)
     read = signs.read_segment((str(video), 3, str(path)))
@@ -1314,7 +1353,8 @@ def test_the_applicability_network_leaves_out_a_sign_of_another_road_as_on_the_c
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x36:rate=20:duration=1',
                     '-pix_fmt', 'yuv420p', '-x265-params', 'log-level=error', str(video)], check=True)
 
-    def read_signs(y, uv, signnet_input, finder, classifier, classes):
+    def read_signs(y, uv, signnet_input, finder, classifier, classes, full):
+        assert full is None
         return [{'class': 'maximum_speed:120', 'confidence': 0.9, 'box': (1, 1, 10, 10)},
                 {'class': 'maximum_speed:60', 'confidence': 0.8, 'box': (20, 1, 30, 10)}]
 
@@ -1329,10 +1369,10 @@ def test_the_applicability_network_leaves_out_a_sign_of_another_road_as_on_the_c
     made = []
     module = SimpleNamespace(OTHER_ROAD=applicability.OTHER_ROAD, taken=applicability.taken,
                              Applicability=lambda *args: made.append(args[3:]) or Ruler())
-    Vision = SimpleNamespace(MIN_CONFIDENCE=car.MIN_CONFIDENCE, SignNetInput=lambda width, height: None,
+    Vision = SimpleNamespace(MIN_CONFIDENCE=car.MIN_CONFIDENCE, SignNetInput=lambda width, height, band: None,
                              BrainInput=car.BrainInput, nv12_planes=car.nv12_planes, read_signs=read_signs)
     monkeypatch.setattr(signs, '_WORKER', {'vision': Vision, 'finder': SimpleNamespace(gpu=True), 'classifier': None,
-                                           'classes': None, 'nvdec': False, 'decider': SimpleNamespace(gpu=True),
+                                           'classes': None, 'nvdec': False, 'finder_band': (1344, 416), 'decider': SimpleNamespace(gpu=True),
                                            'decider_contract': {}, 'applicability': module})
     monkeypatch.setattr(signs, '_video_size', lambda path: (64, 36))
     read = signs.read_segment((str(video), 3, None, [10.0, None]))

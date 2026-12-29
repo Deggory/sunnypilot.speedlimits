@@ -1027,20 +1027,6 @@ def _decode(video: Path, width: int, height: int, *, device: str):
             raise SimulationError(503, 'no_gpu', f'The GPU did not decode {video}: {said.strip()[-200:]}')
 
 
-def _half_nv12(y, uv):
-    """Average each 2x2 block per channel. U and V are interleaved, never average them together."""
-    import numpy as np
-
-    def half(plane):
-        total = np.add(plane[::2, ::2], plane[1::2, ::2], dtype=np.uint16)
-        total += plane[::2, 1::2]
-        total += plane[1::2, 1::2]
-        return ((total + 2) // 4).astype(np.uint8)
-
-    chroma = half(uv.reshape(uv.shape[0], -1, 2))
-    return half(y), chroma.reshape(uv.shape[0] // 2, -1)
-
-
 def _number(value, digits: int = 4):
     return None if value is None else round(float(value), digits)
 
@@ -1054,7 +1040,7 @@ def replay(root: Path, route: str, set_key: str, *, device: str = 'cuda', packag
     import numpy as np
 
     from nnslr_tools import progress
-    from nnslr_tools.media import FRAME_SIZE, FULL_SIZE
+    from nnslr_tools.media import FRAME_SIZE, FULL_SIZE, half_nv12
     from nnslr_tools.road_type_signs import _video_size, _video_stamp, _videos
 
     package = package or package_path()
@@ -1163,7 +1149,7 @@ def replay(root: Path, route: str, set_key: str, *, device: str = 'cuda', packag
             full = None
             if source_size == FULL_SIZE:
                 full = (y, uv)
-                y, uv = _half_nv12(y, uv)
+                y, uv = half_nv12(y, uv)
             if brain_network is not None:
                 brain_network.given = None
             sent = speed_vision.frame(now, y, uv, full)

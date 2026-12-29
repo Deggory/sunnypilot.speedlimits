@@ -4,7 +4,7 @@
 // false boxes per frame it passes on, on the test (validation in a line below; validation alone when the test is
 // missing); then the same among its 5 best boxes at any score (what its training picks the best epoch by; the only
 // numbers of an older server); then its shape (the band at the top of the frame, the grid step, the weights), its best
-// epoch and what it finds, and whether the comma's vision.py runs it as it is (band 896 × 288, grid 8) or needs a build
+// epoch and what it finds, and whether the comma's vision.py runs it as it is (either supported band, grid 8) or needs a build
 // for it.
 import {computed} from 'vue';
 import {thousands} from '../common/format';
@@ -66,8 +66,7 @@ const band = computed(() => props.signnet.band ? props.signnet.band[0] + ' × ' 
         ? 'the speed signs and the other signs' : '–' }}</dd></div>
       <div v-if="signnet.split_sha256"><dt>Split</dt><dd><code :title="signnet.split_sha256">{{ shortSha(signnet.split_sha256) }}</code></dd></div>
     </dl>
-    <p v-if="!signnet.fits_the_car" class="note">The comma runs a SignNet on an 896 × 288 band with a grid of 8 px: this one
+    <p v-if="!signnet.fits_the_car" class="note">The comma runs SignNet at 896 × 288 or 1344 × 416 with a grid of 8 px: this one
       can be compared here, but not put in use or sent to the car.</p>
   </section>
 </template>
-

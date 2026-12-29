@@ -49,21 +49,23 @@ class Classifier:
 
 
 def stub_networks(vision):
-    return {'vision': vision, 'finder': finder, 'classifier': Classifier(), 'classes': CLASSES, 'stamp': ('stub',),
+    return {'vision': vision, 'finder': finder, 'finder_band': (896, 288), 'classifier': Classifier(), 'classes': CLASSES, 'stamp': ('stub',),
             'release': {'name': 'speed-limits test'}}
 
 
-def test_each_box_says_what_the_car_does_with_it():
+@pytest.mark.parametrize('band, expected', [((896, 288), [60.0, 0.0, 180.0, 120.0]),
+                                             ((1344, 416), [40.0, 0.0, 120.0, 80.0])])
+def test_each_box_says_what_the_car_does_with_it(band, expected):
     vision = car_vision()
     width, height = 1344, 760
     frame = np.full(width * height * 3 // 2, 128, dtype=np.uint8).tobytes()
-    signs, surest = car_reading.read_nv12(stub_networks(vision), frame, width, height)
+    signs, surest = car_reading.read_nv12({**stub_networks(vision), 'finder_band': band}, frame, width, height)
     assert surest == 0
     # The third peak is below MIN_BOX_SCORE: the car never sees it.
     assert [sign['score'] for sign in signs] == [0.9, 0.5]
     sure, unsure = signs
-    # 80 band pixels at 1344 / 896 = 1.5 frame pixels each, centred on (10 * 8, 5 * 8) band pixels.
-    assert sure['box'] == [60.0, 0.0, 180.0, 120.0]
+    # 80 band pixels at scale 1.5 or 1, centred on (10 * 8, 5 * 8) band pixels.
+    assert sure['box'] == expected
     assert sure['class'] == 'maximum_speed:80' and sure['confidence'] > 0.99 and sure['speed'] == 80.0
     assert sure['use'] == 'speed' and sure['review'] == {'family': 'maximum_speed', 'value_kph': 80}
     assert unsure['class'] == 'other_sign:give_way' and unsure['confidence'] < vision.MIN_CONFIDENCE
@@ -132,12 +134,14 @@ def test_a_new_release_leaves_the_readings_under_way_their_networks(tmp_path, mo
     monkeypatch.setattr(car_reading, '_loaded', {})
     before = car_reading.networks(package)
     assert car_reading.networks(package) is before
-    manifest = package / 'models' / car_reading.MANIFEST
-    stat = manifest.stat()
-    os.utime(manifest, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    models = package / 'models'
+    contract = models / json_of((models / car_reading.MANIFEST).read_bytes())['finder']['contract']
+    stat = contract.stat()
+    os.utime(contract, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
     after = car_reading.networks(package)
     assert after is not before and after['stamp'] != before['stamp']
-    assert set(before) == set(after) == {'vision', 'finder', 'classifier', 'classes', 'stamp', 'release'}
+    assert set(before) == set(after)
+    assert {'vision', 'finder', 'finder_band', 'classifier', 'classes', 'stamp', 'release'} <= set(after)
 
 
 def test_the_applicability_network_says_whom_the_signs_are_for(drive, monkeypatch):

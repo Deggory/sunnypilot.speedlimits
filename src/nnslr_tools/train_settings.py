@@ -6,7 +6,7 @@ the same default: the panel sets the ones changed here when it starts the next t
 of its log, panel._settings_of).
 
 Kept in ``models/train-settings.json`` of the data root: {"trainings": {action: {"values": {key: number}, "by",
-"at"}}}, only the values changed from the default. What the car needs (the cutter's band, grid, channels, fuse) is
+"at"}}}, only the values changed from the default. What the car needs (the cutter's grid, channels, fuse) is
 shown as fixed, never set here; nothing that only makes runs harder to compare, such as a seed, is a setting.
 
 The brain's choices (#161, 2 Dec 2026: Roadworks, Picture, Number, Keep, Stand still, Seeds, Drives…, BRAIN_CHOICES)
@@ -79,7 +79,6 @@ TRAININGS = {
          'step': 0.00001, 'unit': ''},
         _workers('The processes reading the frames for the GPU.'),
     ), 'fixed': (
-        {'label': 'Band', 'value': '896 × 288', 'help': 'The top of the frame the car looks at.'},
         {'label': 'Grid', 'value': 'stride 8', 'help': 'A box can start every 8 pixels.'},
         {'label': 'Channels', 'value': '16, 24, 32, 48', 'help': 'The size of the network.'},
         {'label': 'Fuse', 'value': '1 × 1', 'help': 'The convolution that joins the scales.'},

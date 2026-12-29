@@ -83,7 +83,7 @@ const startLabel = computed(() => chosen.value.length === 1 ? 'Train ' + chosen.
 function start(): void {
   const steps = chosen.value.map((step) => ({action: step.action, options: optionsOf(step.action)}));
   const words = chosen.value.map((step) => step.action === 'train_cutter'
-    ? 'the cutter (' + (families.value === 'all' ? 'every sign' : 'speed signs only') + props.starts.cutter.words
+    ? 'the cutter at ' + props.cutterChoices.resolution + ' (' + (families.value === 'all' ? 'every sign' : 'speed signs only') + props.starts.cutter.words
       + props.cutterChoices.words + ')'
     : step.action === 'train_classifier' ? 'the classifier' + props.choices.words + (withCutter.value ? ', on that new cutter' : '')
       : step.action === 'dataset' ? 'the import of the reviews'
@@ -136,11 +136,15 @@ const ENDED: Record<string, string> = {done: 'done', failed: 'failed', stopped: 
                  @change="toggle(step.action, ($event.target as HTMLInputElement).checked)">
           <span class="pl-what"><span class="pl-label">{{ step.label }}</span>
             <span class="pl-sub">{{ step.action === 'dataset' && fresh === 0 ? 'Nothing new to import: the split is made again.'
-              : step.action === 'train_cutter' ? 'A new SignNet. ' + cutterChoices.minutes + '.' : step.text }}</span></span>
+              : step.action === 'train_cutter' ? 'SignNet at ' + cutterChoices.resolution + '. ' + cutterChoices.time + '.' : step.text }}</span></span>
         </label>
         <div v-if="on(step.action) && step.action === 'train_cutter'" class="pl-choices">
           <NetworkStartPicker :start="starts.cutter" id="pipeline-cutter-start"/>
-          <div class="seg-row"><Segmented v-model="families" :options="familyOptions" label="Signs the cutter finds"/></div>
+          <div class="seg-row">
+            <Segmented v-model="families" :options="familyOptions" label="Signs the cutter finds"/>
+            <Segmented v-if="cutterChoices.bands.length" v-model="cutterChoices.band" :options="cutterChoices.bands"
+                       label="Cutter resolution"/>
+          </div>
           <MapillaryChoices :choices="cutterChoices" :status="status" label="Frames the cutter learns from" id-prefix="cutter-mapillary"
                             note-id="pipeline-cutter-mapillary-note"
                             @locate="status && emit('run', 'mapillary_locations', status.actions.mapillary_locations)"/>

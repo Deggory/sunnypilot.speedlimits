@@ -8,9 +8,11 @@ export type ActionName = 'fetch' | 'fetch_connect' | 'prepare' | 'prepare_again'
   | 'networks_github_restore' | 'brain_replay';
 /** What a cutter learns to find: every sign (the speed signs and the other signs) or the speed signs only. */
 export type CutterFamilies = 'all' | 'speed';
-/** The options of “Train the cutter” (POST /api/panel/run/train_cutter {"families"}): a SignNet at the car's band. */
+export type CutterBand = '896x288' | '1344x416';
+/** The options of “Train the cutter” (also the cutter step in a pipeline). */
 export interface CutterOptions {
   families: CutterFamilies;
+  size: CutterBand;
 }
 /** Who proposes the signs of a route (nnslr preannotate --proposer). */
 export type Proposer = 'vietnam' | 'ours' | 'qwen';
@@ -49,8 +51,7 @@ export interface ProposersPayload {
 }
 /** The options of an action: the signs the cutter finds, the proposer of a preparation, or what an AI review
  * reviews (the route, the provider, save yes or no, how many frames at most, as text). */
-export interface ActionOptions {
-  families?: CutterFamilies;
+export interface ActionOptions extends Partial<CutterOptions> {
   /** The drive in comma connect (fetch_connect): its link, or <dongle>|<route>. */
   link?: string;
   proposer?: Proposer;
@@ -619,10 +620,10 @@ export interface PanelStatus {
   training_starts: TrainingStart[];
   /** The last pipeline of Train › Pipeline, or null before the first. */
   pipeline?: Pipeline | null;
-  /** The choices of “Train the cutter”: what it finds and the default, the car's band it is trained at ("896x288"), and
+  /** The choices of “Train the cutter”: what it finds, supported resolutions and defaults, and
    * its Mapillary switch: whether the windows are cut (helpers/mapillary_windows.sh), how many, of how many photos, their
    * boxes by family, why not when they are not, their licence; and the speed signs of their photos by place. */
-  cutter_options?: {families: CutterFamilies[]; family: CutterFamilies; band: string;
+  cutter_options?: {families: CutterFamilies[]; family: CutterFamilies; band: CutterBand; bands?: CutterBand[];
     mapillary?: {available: boolean; windows: number; photos: number; boxes_by_family: Record<string, number>; reason: string;
       licence: string};
     mapillary_regions?: MapillaryRegions};
@@ -852,7 +853,7 @@ export interface CutterLine {
   ms_per_frame: number | null;
   /** A SignNet: the boxes a frame the car keeps (5). */
   max_boxes?: number;
-  /** A SignNet: band 896 × 288 and grid 8, the comma's vision.py runs it as it is. */
+  /** A SignNet with a supported band and grid: the comma's vision.py runs it as it is. */
   fits_the_car?: boolean;
 }
 
@@ -1362,7 +1363,7 @@ export interface SignNetNumbers {
 /** A SignNet run in a few numbers (nnslr_tools.runs): its shape, its training, and on validation and test the signs
  * found and the false boxes per frame, as the car reads them and among its 5 best boxes at any score. */
 export interface SignNetRun {
-  /** [width, height] of the band at the top of the frame: [896, 288] on the car. */
+  /** [width, height] of the band at the top of the frame. */
   band: [number, number] | null;
   stride: number | null;
   fuse_kernel: number | null;
@@ -1372,7 +1373,7 @@ export interface SignNetRun {
   best_epoch: number | null;
   families: CutterFamilies | null;
   split_sha256: string | null;
-  /** Band 896 × 288 and grid 8: the comma's vision.py runs it as it is. */
+  /** A supported band and grid: the comma's vision.py runs it as it is. */
   fits_the_car: boolean;
   validation: SignNetNumbers | null;
   test: SignNetNumbers | null;
@@ -1508,7 +1509,7 @@ export interface CutterModel extends ModelBase {
   input_size_recorded: boolean;
   /** null for a SignNet: no default boxes. */
   anchor_min_ratio: number | null;
-  /** A SignNet at the comma's band (896 × 288) and grid (8 px): it can be tried on and sent to the car. */
+  /** A SignNet at either supported band and grid 8: it can be tried on and sent to the car. */
   fits_the_car?: boolean;
   /** A SignNet: its output grid step in pixels, its weights, the share of the training drives it saw (null: all). */
   stride?: number | null;

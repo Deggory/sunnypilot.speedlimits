@@ -37,6 +37,7 @@ from nnslr_tools.job_progress import last_line, progress, with_step_progress
 from nnslr_tools.model_roles import (BRAIN_WEIGHTS, CAR_NETWORKS, NOT_SELECTABLE, SIGNNET_PART, ModelChoiceError,
                                      ModelIndex)
 from nnslr_tools.runs import RunsIndex, WatchError
+from nnslr_tools.signnet import CAR_BANDS
 
 REPO = Path(__file__).resolve().parents[2]
 ACTIONS_ENV = 'NNSLR_PANEL_ACTIONS'
@@ -82,7 +83,7 @@ NETWORK_STARTS = {'train_cutter': ('cutter', 'NNSLR_CUTTER_INIT_FROM'), 'train_d
                   'train_brain': ('brain', 'NNSLR_BRAIN_INIT_FROM')}
 # A split file's sha256 (splits/latest.json).
 SPLIT_SHA = re.compile(r'[0-9a-f]{64}')
-# The cutter is SignNet, the network the comma runs, trained with the car's setup (896 x 288, stride 8). The jobs of
+# The cutter is SignNet, the network the comma runs, trained on either supported band at stride 8. The jobs of
 # the old cutter, a detector of scripts/run_detector_sizes.sh NAME SIZE, still name their run (RUN_LINES).
 CUTTER_SCRIPT = 'scripts/run_signnet.sh'
 # The decider: experiment B, its three variants (the crop alone; with position and speed; with the scene), on a run of
@@ -210,9 +211,10 @@ PIPELINE_DECIDER_VARIANT = 'full'
 PIPELINE_WORDS = {'cutter': 'cutter', 'classifier': 'classifier', 'decider': 'applicability', 'brain': 'brain'}
 # The actions that take a SignNet of the Models tab ({'signnet': run}).
 SIGNNET_ACTIONS = ('send_to_car', 'try_on_comma')
-# The cutter's training (scripts/run_signnet.sh NAME): the car's band, always, and the boxes it learns to find
+# The cutter's training (scripts/run_signnet.sh NAME): the band's size and the boxes it learns to find
 # (NNSLR_CUTTER_FAMILIES): every sign (the speed signs and the other signs) or the speed signs only.
-CUTTER_BAND = '896x288'
+CUTTER_BANDS = tuple(f'{width}x{height}' for width, height in CAR_BANDS)
+CUTTER_BAND = CUTTER_BANDS[0]
 CUTTER_FAMILIES = ('all', 'speed')
 CUTTER_FAMILY = 'all'
 # The trainings with a Mapillary switch and the variable of their script (NNSLR_..._MAPILLARY: 1 or pretrain; its
@@ -226,7 +228,7 @@ BRAIN_SIGN_NETWORKS = {'sign_cutter': ('cutter', 'NNSLR_BRAIN_CUTTER'),
 # The options an action takes, besides a training's start and the run to resume (checked by Panel.start).
 # The GPU memory Qwen3-VL-8B takes in float16 (scripts/setup_vlm.sh: 17.5 GB), with a margin for one frame.
 QWEN_GPU_MB = 18 * 1024
-ACTION_OPTIONS = {'train_cutter': ('families', 'start', 'mapillary', 'region', 'share'), 'train_decider': ('start',),
+ACTION_OPTIONS = {'train_cutter': ('size', 'families', 'start', 'mapillary', 'region', 'share'), 'train_decider': ('start',),
                   'train_brain': ('works', 'road', 'types', 'driver', 'pool', 'seeds', 'start', 'sign_cutter',
                                    'sign_classifier', 'users', 'routes_from', 'map', 'applicability', 'number_path',
                                    'picture', 'keep', 'balance', 'stand', 'encoder', 'future_speed', 'speed_tolerance', 'epochs'),
@@ -487,8 +489,7 @@ ACTIONS = {
     # The classifier with "not a sign": the false boxes of the cutter in use mined, the classifier trained on them,
     # measured alone and in the chain, on a run of its own (its name is added by start(): <time>-classifier).
     'train_classifier': {'label': 'Train the classifier', 'group': 'train', 'command': [CLASSIFIER_SCRIPT]},
-    # The cutter: a SignNet with the car's setup (896 x 288, stride 8), trained and measured on validation and test, on
-    # a run of its own (start() adds <time>-cutter; {'families'}).
+    # The cutter: a SignNet at stride 8 on its own run (start() adds <time>-cutter; {'size', 'families'}).
     'train_cutter': {'label': 'Train the cutter', 'group': 'train', 'command': [CUTTER_SCRIPT]},
     'train_decider': {'label': 'Train applicability', 'group': 'train', 'command': [DECIDER_SCRIPT]},
     'train_brain': {'label': 'Train the brain', 'group': 'train', 'command': [BRAIN_SCRIPT]},
@@ -1343,6 +1344,7 @@ class Panel:
         # can be chosen by (the positions of helpers/mapillary_locations.sh, the same as the classifier's).
         from nnslr_tools.mtsd_windows import LICENCE, windows_regions_state, windows_state
         payload['cutter_options'] = {'families': list(CUTTER_FAMILIES), 'family': CUTTER_FAMILY, 'band': CUTTER_BAND,
+                                     'bands': list(CUTTER_BANDS),
                                      'mapillary': {**windows_state(self.root), 'licence': LICENCE},
                                      'mapillary_regions': windows_regions_state(self.root, self.repo)}
         # The Mapillary switch of "Train the classifier": whether its crops are prepared (helpers/mapillary.sh), and
@@ -2731,10 +2733,8 @@ class Panel:
             raise PanelError(404, 'unknown_action', 'Unknown action.')
         start_env = {}
         start_args = []
-        if (options or {}).get('size') is not None:
-            # The cutter is trained at the car's band only (CUTTER_BAND): no action takes a size any more.
-            raise PanelError(400, 'bad_option', 'The cutter is trained at the comma’s band, ' + CUTTER_BAND.replace('x', ' × ')
-                             + ': no size to choose.')
+        if 'size' in (options or {}) and action != 'train_cutter':
+            raise PanelError(400, 'bad_option', 'Only "Train the cutter" takes a band size.')
         if (options or {}).get('families') is not None and 'families' not in ACTION_OPTIONS.get(action, ()):
             raise PanelError(400, 'bad_option', 'Only "Train the cutter" takes a choice of signs.')
         # [ai-reviewer] - START
@@ -2832,6 +2832,10 @@ class Panel:
                     raise PanelError(409, 'gpu_taken', taken + '.')
             start_env['NNSLR_PROPOSER'] = proposer
         if action == 'train_cutter':
+            band = (options or {}).get('size', CUTTER_BAND)
+            if band not in CUTTER_BANDS:
+                raise PanelError(400, 'bad_option', 'Choose a cutter resolution of 896 × 288 or 1344 × 416.')
+            start_env['NNSLR_CUTTER_BAND'] = band
             families = (options or {}).get('families') or CUTTER_FAMILY
             if families not in CUTTER_FAMILIES:
                 raise PanelError(400, 'bad_option', 'Unknown signs for the cutter: all or speed.')

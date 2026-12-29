@@ -90,9 +90,11 @@ def _release(package: Path) -> dict:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CarReadingError(f'no release of the car\'s networks in {models}: {exc}') from exc
     return {'version': str(manifest.get('version') or ''), 'finder': finder, 'classifier': classifier,
+            'finder_contract': contracts['finder'],
             'classes': list(contracts['classifier']['output']['classes']), 'classifier_countries': codes,
             'checkpoints': {name: contract.get('checkpoint') for name, contract in contracts.items()},
-            'files': [package / 'vision.py', models / MANIFEST, finder, classifier, models / manifest['classifier']['contract']]}
+            'files': [package / 'vision.py', models / MANIFEST, finder, classifier,
+                      models / manifest['finder']['contract'], models / manifest['classifier']['contract']]}
 
 
 def networks(package: Path | None = None) -> dict:
@@ -110,13 +112,14 @@ def networks(package: Path | None = None) -> dict:
             return _loaded
         try:
             vision = road_type_signs.load_vision(package)
+            band = vision.signnet_band(release['finder_contract'])
             finder = road_type_signs._Network(release['finder'])
             codes = release['classifier_countries']
             classifier = (road_type_signs._StepNetwork if codes else road_type_signs._Network)(release['classifier'])
         except Exception as exc:  # noqa: BLE001 - whatever the clone's files raise, the car's networks are not here
             raise CarReadingError(f'the car\'s networks do not load: {exc}') from exc
         # A new dict, not the old one filled again: a reading under way keeps the networks it started with.
-        _loaded = {'vision': vision, 'finder': finder, 'classifier': classifier, 'classes': release['classes'],
+        _loaded = {'vision': vision, 'finder': finder, 'finder_band': band, 'classifier': classifier, 'classes': release['classes'],
                    **({'classifier_countries': codes} if codes else {}),
                    'stamp': stamp,
                    'release': {'name': f"speed-limits {release['version']}".strip(),
@@ -175,7 +178,7 @@ def read_nv12(loaded: dict, data: bytes, width: int, height: int,
     if full is not None:
         planes = vision.nv12_planes(np.frombuffer(full[0], dtype=np.uint8), full[1], full[2], full[1], full[1] * full[2])
     classifier = network_for_country(loaded['classifier'], loaded.get('classifier_countries', ()), country)
-    signs = vision.read_signs(y, uv, vision.SignNetInput(width, height), loaded['finder'], classifier,
+    signs = vision.read_signs(y, uv, vision.SignNetInput(width, height, loaded['finder_band']), loaded['finder'], classifier,
                               loaded['classes'], planes)
     surest = vision.raw_reading(signs)
     return ([{'box': [round(float(value), 2) for value in sign['box']], 'score': round(float(sign['score']), 4),

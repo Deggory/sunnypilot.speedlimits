@@ -16,7 +16,7 @@ from test_panel_training import classifier_script, cutter_in_use
 
 # A SignNet that finishes: its weights and its result in its run, as scripts/run_signnet.sh writes them.
 FINISHING_SIGNNET = ('#!/usr/bin/env bash\necho "== scripts/run_signnet.sh $1"\necho "run:          $1"\n'
-                     'echo "families=${NNSLR_CUTTER_FAMILIES:-}"\nsleep "${FAKE_SIGNNET_SLEEP:-0}"\n'
+                     'echo "families=${NNSLR_CUTTER_FAMILIES:-} band=$NNSLR_CUTTER_BAND"\nsleep "${FAKE_SIGNNET_SLEEP:-0}"\n'
                      'mkdir -p "$NNSLR_DATA_ROOT/runs/$1"\ntouch "$NNSLR_DATA_ROOT/runs/$1/signnet-best.pt"\n'
                      'echo "{}" > "$NNSLR_DATA_ROOT/runs/$1/result.json"\nexit "${FAKE_SIGNNET_EXIT:-0}"\n')
 CLASSIFIER = ('#!/usr/bin/env bash\necho "== Classifier =="\necho "run:          $1"\n'
@@ -98,7 +98,7 @@ def ended(panel, timeout=15.0):
 def test_the_networks_train_one_after_the_other_each_on_those_before_and_all_go_in_use(real, root):
     assert real.pipeline_view() is None and real.status()['pipeline'] is None
     view = real.start_pipeline({'steps': [
-        {'action': 'train_cutter', 'options': {'families': 'speed'}},
+        {'action': 'train_cutter', 'options': {'families': 'speed', 'size': '1344x416'}},
         {'action': 'train_classifier', 'options': {'mapillary': 'off'}},
         {'action': 'train_decider'}, {'action': 'train_brain'}]}, 'admin')
     assert view['state'] == 'running' and view['by'] == 'admin'
@@ -107,7 +107,7 @@ def test_the_networks_train_one_after_the_other_each_on_those_before_and_all_go_
     assert done['state'] == 'done' and done['ended_at']
     assert [step['state'] for step in done['steps']] == ['ok', 'ok', 'ok', 'ok']
     cutter, classifier, decider, brain = (step['run'] for step in done['steps'])
-    assert 'families=speed' in full_log(real, done['steps'][0]['job'])
+    assert 'families=speed band=1344x416' in full_log(real, done['steps'][0]['job'])
     # The classifier learns the false boxes of the SignNet trained just before, not of the one in use.
     assert f'cutter=cutter:{cutter}/signnet mapillary=0' in full_log(real, done['steps'][1]['job'])
     assert classifier.endswith('-classifier') and decider.endswith('-decider') and brain.endswith('-brain')
@@ -281,6 +281,7 @@ def test_the_classifier_alone_uses_the_cutter_in_use(panel, root):
     ({'steps': [{'action': 'train_decider'}, {'action': 'train_cutter'}]}, 400),
     ({'steps': [{'action': 'train_cutter'}, {'action': 'train_cutter'}]}, 400),
     ({'steps': [{'action': 'train_cutter', 'options': {'families': 'other'}}]}, 400),
+    ({'steps': [{'action': 'train_cutter', 'options': {'size': '1344x432'}}]}, 400),
     ({'steps': [{'action': 'train_cutter', 'options': {'mapillary': 'yes'}}]}, 400),
     # The cutter's Mapillary switch needs its windows cut (helpers/mapillary_windows.sh).
     ({'steps': [{'action': 'train_cutter', 'options': {'mapillary': 'on'}}]}, 409),

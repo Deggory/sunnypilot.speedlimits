@@ -287,7 +287,8 @@ def test_a_classifier_training_started_from_a_terminal_has_the_progress_of_its_r
 
 # -- "Train the cutter" (scripts/run_signnet.sh NAME): SignNet at the car's band ------------------------------------
 FAKE_SIGNNET = ('#!/usr/bin/env bash\necho "== scripts/run_signnet.sh $1"\necho "run:          $1"\n'
-                'echo "args $* families=${NNSLR_CUTTER_FAMILIES:-}"\nsleep "${FAKE_SIGNNET_SLEEP:-0}"\n')
+                'echo "args $* families=${NNSLR_CUTTER_FAMILIES:-}"\necho "size=$NNSLR_CUTTER_BAND"\n'
+                'sleep "${FAKE_SIGNNET_SLEEP:-0}"\n')
 
 
 def signnet_script(checkout, text=FAKE_SIGNNET):
@@ -309,8 +310,9 @@ def test_the_cutter_training_follows_the_rules_of_a_training(root, checkout):
     assert panel._action_states(ready_payload(), [])['train_cutter'] == {'label': 'Train the cutter', 'allowed': True, 'reason': ''}
     assert panel._action_states(ready_payload(gpu_processes=2), [])['train_cutter']['reason'] == 'the GPU is busy with another process'
     assert panel._action_states({**ready_payload(), 'reviewed_routes': 1}, [])['train_cutter']['reason'] == '3 reviewed drives are needed, now 1'
-    # The signs and the Mapillary windows are the choices: the band is the car's.
+    # Both bands are available; older clients still get the original resolution.
     options = panel.status()['cutter_options']
+    assert options['bands'] == ['896x288', '1344x416']
     assert {key: options[key] for key in ('families', 'family', 'band')} == {'families': ['all', 'speed'], 'family': 'all',
                                                                             'band': '896x288'}
     assert options['mapillary'] == {'available': False, 'windows': 0, 'photos': 0, 'boxes_by_family': {},
@@ -320,7 +322,7 @@ def test_the_cutter_training_follows_the_rules_of_a_training(root, checkout):
 
 
 @pytest.mark.parametrize('options, expected', [(None, 'families=all'), ({'families': 'all'}, 'families=all'),
-                                               ({'families': 'speed'}, 'families=speed')])
+                                               ({'families': 'speed', 'size': '896x288'}, 'families=speed')])
 def test_the_cutter_training_runs_signnet_on_a_new_run(root, checkout, monkeypatch, options, expected):
     from nnslr_tools.panel import _run_of
     signnet_script(checkout)
@@ -334,6 +336,7 @@ def test_the_cutter_training_runs_signnet_on_a_new_run(root, checkout, monkeypat
     # The run name is its only argument.
     assert first[:2] == ['==', 'scripts/run_signnet.sh'] and len(first) == 3
     assert re.fullmatch(r'\d{4}-\d{2}-\d{2}_\d{4}-cutter', name) and f'args {name} {expected}\n' in log
+    assert 'size=896x288\n' in log
     assert (done['state'], done['run'], done['label']) == ('ok', name, 'Train the cutter')
     assert _run_of(panel.logs / (job['id'] + '.log'), 'train_cutter') == name
     # A log of the old detector sizes still names its run.
@@ -363,7 +366,8 @@ def test_the_decider_is_trained_from_the_train_tab_on_a_new_run(root, checkout, 
 
 
 @pytest.mark.parametrize('action, options, status', [
-    ('train_cutter', {'size': '1344x760'}, 400), ('train_cutter', {'size': '896x288'}, 400),
+    ('train_cutter', {'size': '1344x760'}, 400), ('train_cutter', {'size': '1344x432'}, 400),
+    ('train_cutter', {'size': None}, 400), ('train_classifier', {'size': '1344x416'}, 400),
     ('train_cutter', {'size': '960x544 ; rm -rf /'}, 400), ('train_cutter', {'families': 'other'}, 400),
     ('train_cutter', {'families': 'all ; rm -rf /'}, 400), ('train_cutter', {'start': 'random'}, 400),
     ('train_cutter', {'run': 'r1'}, 400), ('train', {'size': '960x544'}, 400), ('train_classifier', {'families': 'all'}, 400)])
@@ -420,16 +424,17 @@ def test_the_cutter_options_over_http(root, checkout):
         status, response, data = server.request('POST', '/api/panel/run/train_cutter', body={'families': 'x'})
         assert status == 400 and json_of(data)['error'] == 'bad_option'
         status, response, data = server.request('POST', '/api/panel/run/train_cutter', body={'size': '1344x760', 'families': 'speed'})
-        assert status == 400 and 'band, 896 × 288' in json_of(data)['message']
+        assert status == 400 and '896 × 288 or 1344 × 416' in json_of(data)['message']
         # The Mapillary switch reaches the panel: refused here, the windows are not cut.
         status, response, data = server.request('POST', '/api/panel/run/train_cutter', body={'mapillary': 'on'})
         assert status == 409 and json_of(data)['message'] == (
             'The Mapillary windows are not cut yet (helpers/mapillary_windows.sh).')
-        status, response, data = server.request('POST', '/api/panel/run/train_cutter', body={'families': 'speed'})
+        status, response, data = server.request('POST', '/api/panel/run/train_cutter',
+                                                body={'families': 'speed', 'size': '1344x416'})
         assert status == 200, data
         job_id = json_of(data)['id']
         finished(server.app.panel, job_id)
-        assert ' families=speed\n' in full_log(server.app.panel, job_id)
+        assert ' families=speed\nsize=1344x416\n' in full_log(server.app.panel, job_id)
     finally:
         server.close()
 
