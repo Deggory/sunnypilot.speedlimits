@@ -1,11 +1,14 @@
 # [guest-reviewers] - START
-"""The reviewers from outside: who they are, what they may open, and the work given to them.
+"""Authentik access for internal administrators and for reviewers from outside.
+
+InternalAccess is a separate trust boundary. Only the configured internal hosts and their own proxy, proof
+and group grant administrator access. The stable uid identifies the author; the browser shows the username.
+The token-only REST API and MCP never use this identity.
 
 A guest never signs in here. The proxy in front of the site (Traefik with Authentik, the only way in from outside) has
 already checked the person and sends the name and the groups in X-authentik-* headers. Those headers count only on a
 request that proves it came through the proxy: from one of NNSLR_PROXY_IPS and with NNSLR_PROXY_SECRET in the header
-PROXY_SECRET_HEADER, which the proxy adds and overwrites. Any other request is the site as always (the administrator's
-sign-in, the access token of the agents), with those headers ignored. Without both settings nobody is a guest.
+PROXY_SECRET_HEADER, which the proxy adds and overwrites. Without both settings nobody is a guest.
 
 The way in from outside never gives more than a reviewer's work, whatever the groups say: the administrator signs in
 from the LAN only. On that way the administrator's cookie and the access token count for nothing, /api/v1 and /mcp are
@@ -35,6 +38,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from nnslr_tools.review_auth import USERNAME_RE, read_private, write_private
 from nnslr_tools.review_db import ReviewRejected
@@ -45,6 +49,8 @@ PUBLIC_HOSTS_ENV = 'NNSLR_PUBLIC_HOSTS'
 REVIEWER_GROUP_ENV = 'NNSLR_REVIEWER_GROUP'
 DEFAULT_REVIEWER_GROUP = 'reviewers'
 PROXY_SECRET_HEADER = 'X-Speedlimits-Proxy-Secret'
+INTERNAL_SECRET_HEADER = 'X-Smartspeed-Proxy-Secret'
+UID_HEADER = 'X-authentik-uid'
 USERNAME_HEADER = 'X-authentik-username'
 GROUPS_HEADER = 'X-authentik-groups'
 # Authentik's own address for ending a session, answered by the proxy before the request reaches the site.
@@ -138,6 +144,44 @@ def _listed(text: str | None) -> frozenset[str]:
     return frozenset(part.strip().lower() for part in (text or '').split(',') if part.strip())
 
 
+def _single(headers, name: str) -> str:
+    values = headers.get_all(name, [])
+    return values[0] if len(values) == 1 else ''
+
+
+class InternalUser(NamedTuple):
+    uid: str
+    username: str
+
+
+class InternalAccess:
+    """Internal browser SSO. Never fall back to a cookie, a token or local setup on an SSO host."""
+
+    def __init__(self):
+        self.hosts = _listed(os.environ.get('NNSLR_INTERNAL_HOSTS'))
+        self.proxy_ips = _listed(os.environ.get('NNSLR_INTERNAL_PROXY_IPS'))
+        self.secret = os.environ.get('NNSLR_INTERNAL_PROXY_SECRET', '')
+        self.group = os.environ.get('NNSLR_INTERNAL_GROUP', '').strip()
+
+    def admin_of(self, peer: str, headers) -> InternalUser | None:
+        trusted_peer = peer.removeprefix('::ffff:') in self.proxy_ips
+        hosts = headers.get_all('Host', [])
+        if not trusted_peer and INTERNAL_SECRET_HEADER not in headers \
+                and not any(host_name(host).rstrip('.') in self.hosts for host in hosts):
+            return None
+        host = _single(headers, 'Host').strip().lower().removesuffix(':443')
+        if not trusted_peer or host not in self.hosts or not self.secret or PROXY_SECRET_HEADER in headers \
+                or not hmac.compare_digest(_single(headers, INTERNAL_SECRET_HEADER).encode(), self.secret.encode()):
+            raise ReviewRejected(403, 'not_through_proxy', NOT_THROUGH_PROXY)
+        uid = _single(headers, UID_HEADER)
+        username = _single(headers, USERNAME_HEADER)
+        groups = _single(headers, GROUPS_HEADER)
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', uid) or not USERNAME_RE.fullmatch(username) \
+                or not self.group or self.group not in groups.split('|') or ',' in groups or not groups.isprintable():
+            raise ReviewRejected(403, 'not_an_admin', 'Your Authentik account has no access to this portal.')
+        return InternalUser(uid, username)
+
+
 class GuestAccess:
     """Which requests come from a reviewer outside. Nobody does until the proxy's addresses and secret are set."""
 
@@ -162,8 +206,7 @@ class GuestAccess:
         """Both proofs, the address and the secret, on one copy of the header."""
         if not self.enabled or peer.removeprefix('::ffff:') not in self.proxy_ips:
             return False
-        sent = headers.get_all(PROXY_SECRET_HEADER, [])
-        return len(sent) == 1 and hmac.compare_digest(sent[0].encode('utf-8'), self.secret.encode('utf-8'))
+        return hmac.compare_digest(_single(headers, PROXY_SECRET_HEADER).encode('utf-8'), self.secret.encode('utf-8'))
 
     def guest_of(self, peer: str, headers) -> str | None:
         """The reviewer behind a request; None for a request that did not come the outside way. Raises for one that

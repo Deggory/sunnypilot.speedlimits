@@ -218,6 +218,8 @@ scripts/install_review_service.sh
 
 The access token ends up in the `.env` of the clone (`NNSLR_REVIEW_TOKEN=...`, mode 600, ignored by git). Later updates: `helpers/update.sh`.
 
+For [internal Authentik sign-in](GUIDE.md#internal-sign-in-with-authentik), configure the internal proxy and run `sudo .venv/bin/python scripts/setup_internal_access.py --proxy-ips IPS --hosts HOSTS --group GROUP` after installing the service. This uses a dedicated internal proxy secret, separate from both the public reviewer proxy and the API token.
+
 Reviewers from outside need a proxy with Authentik in front of the site, then `scripts/setup_guest_access.sh --public-hosts smartspeed.14bodhi.com` ([GUIDE.md](GUIDE.md), "People from outside"). Without it nobody comes in from outside. The public page is not part of this site: the cluster's administrator deploys `docs/smartspeed/` from a commit.
 
 ## Reference machine

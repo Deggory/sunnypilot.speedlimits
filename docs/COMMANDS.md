@@ -271,6 +271,7 @@ The GPU environment comes from `bash scripts/setup_v100_training_env.sh`. It cre
 |---|---|---|
 | `scripts/install_review_service.sh --dry-run` | shows what an install would change | read-only |
 | `sudo scripts/install_review_service.sh` | Installs or updates the portal as the systemd service `speedlimits-web`, using the token in `.env`. A restart stops only the web server, never a job started from it. `--uninstall` removes the service. | system |
+| `sudo .venv/bin/python scripts/setup_internal_access.py --proxy-ips IPS --hosts HOSTS --group GROUP` | [Internal Authentik sign-in](GUIDE.md#internal-sign-in-with-authentik) for administrators. Comma-separated addresses and exact names. `--dry-run` previews, `--new-secret` rotates the internal proof, `--off` alone removes internal SSO. | writes `/etc/speedlimits-web.env`; coordinate the proxy and restart the service |
 | `scripts/setup_guest_access.sh --proxy-ips IPS --public-hosts HOSTS --dry-run` | shows what it would write | read-only |
 | `sudo scripts/setup_guest_access.sh --proxy-ips IPS --public-hosts HOSTS` | Opens the portal to reviewers from outside ([GUIDE.md](GUIDE.md), "People from outside"): writes the proxy's address, the public name and a new secret, never printed. `--new-secret` changes it, `--off` closes it. | writes `/etc/speedlimits-web.env`; the service needs a restart |
 

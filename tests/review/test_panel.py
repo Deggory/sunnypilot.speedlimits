@@ -100,6 +100,15 @@ def test_action_runs_in_background_and_keeps_its_exit_code(root, checkout):
     assert states == {'prepare': 'ok', 'dataset': 'failed'}
 
 
+def test_jobs_do_not_inherit_proxy_proofs(root, checkout, monkeypatch):
+    monkeypatch.setenv('NNSLR_INTERNAL_PROXY_SECRET', 'internal-test-proof')
+    monkeypatch.setenv('NNSLR_PROXY_SECRET', 'public-test-proof')
+    (checkout / 'helpers/1_prepare.sh').write_text(
+        '#!/bin/bash\n[[ ! -v NNSLR_INTERNAL_PROXY_SECRET && ! -v NNSLR_PROXY_SECRET ]]\n')
+    panel = Panel(root, repo=checkout)
+    assert finished(panel, panel.start('prepare')['id'])['code'] == 0
+
+
 def test_one_action_per_kind_and_stop(root, checkout, monkeypatch):
     monkeypatch.setenv('FAKE_SLEEP', '30')
     panel = Panel(root, repo=checkout)

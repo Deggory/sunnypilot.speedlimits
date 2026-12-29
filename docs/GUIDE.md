@@ -175,9 +175,25 @@ The service listens on `0.0.0.0:8765`. It restarts by itself if it stops, and at
 
 On the server, `data/derived` (frames and videos, about 185 GB) is on the LXC's local disk with the review databases. It was on the TrueNAS share for one day, 9 Nov 2026, and the lists were too slow there (docs/INSTALL.md, "data/derived on the local disk").
 
-### Signing in from the browser: name and password
+### Internal sign-in with Authentik
 
-On the LAN the site asks you to sign in with a **name and password** (pages, panel and images). The **first visit** creates the administrator: the page asks for the **setup code**, which is the server's access token, then for the name and the password (at least 12 characters). From then on the token no longer opens the site in the browser: it is only the key of the `/api/v1` API, of MCP and of the agents that send it in the `X-Review-Token` header.
+On the internal portal, sign in with Authentik. If you are already signed in, you go straight to the page you opened. **Account** shows your Authentik name and **Sign out** goes to Authentik. Manage your password there. Members of the configured group have administrator access on these hosts. The public reviewer site has its own policy.
+
+To set this up, the server administrator runs the following from the clone, replacing the example proxy address, internal names and group. Check the dry run first, then repeat without `--dry-run`.
+
+```sh
+sudo .venv/bin/python scripts/setup_internal_access.py --proxy-ips 192.0.2.10 --hosts portal.example,alias.example --group farm --dry-run
+```
+
+The helper writes `NNSLR_INTERNAL_PROXY_IPS`, `NNSLR_INTERNAL_HOSTS`, `NNSLR_INTERNAL_GROUP` and a dedicated `NNSLR_INTERNAL_PROXY_SECRET` in the service environment, mode 600. It keeps the secret on repeat runs. Provision that same secret privately on the internal proxy. Never use the public proxy secret or API token for it.
+
+For each internal host, preserve `Host` and strip incoming identity and proof headers. After successful Authentik ForwardAuth, copy `X-authentik-uid`, `X-authentik-username` and `X-authentik-groups` from Authentik, then set `X-Smartspeed-Proxy-Secret` on the upstream request. Route `/outpost.goauthentik.io/` to the outpost. Send `/api/v1`, its subpaths and `/mcp` directly to the token check without browser sign-in. Coordinate the proxy change and the restart of `speedlimits-web`.
+
+The server checks the socket peer, internal hostname, proof, identity and exact group membership on every browser request. A missing check gives access denied, even with a local session. The author of a save is `authentik/<uid>`, independent of a rename. `--new-secret` rotates the proof; update the proxy too. To return to local sign-in, remove the internal proxy binding and run the helper with `--off` alone, then restart the service.
+
+### Signing in directly: name and password
+
+On a direct LAN connection outside the Authentik hosts, the site asks you to sign in with a **name and password** (pages, panel and images). The **first visit** creates the administrator: the page asks for the **setup code**, which is the server's access token, then for the name and the password (at least 12 characters). From then on the token no longer opens the site in the browser: it is only the key of the `/api/v1` API, of MCP and of the agents that send it in the `X-Review-Token` header.
 
 - The **Account** page (at the top) shows who is signed in, signs you out (also from every browser) and changes the password. After the change, the other browsers have to sign in again.
 - A session lasts 7 days without use, 30 days in all. 5 wrong attempts from one address block it for 15 minutes.
@@ -457,6 +473,7 @@ To change a page: edit `web/src` (or the template), run `helpers/build_web.sh`, 
 | `helpers/road_types.sh [--again]` | **Read the map** on Data › Drives. Uses GPS from the logs and existing localizer tracks; does not start the localizer. Updates maps, roads, car parks, place names and traffic lights as needed, then writes road types and tunnel marks for review. `--again` forces the map roads to be read again. | writes in `data/raw/osm/` and `data/derived/`; network for missing map extracts; drive positions stay on the server |
 | `helpers/build_web.sh` | checks the types of the pages (Vue 3 and TypeScript in `web/src`, with `vue-tsc`) and builds them with Vite into `src/nnslr_tools/web/js`; `--check` only says whether the built files are up to date | the first time, it installs Vue, Vite and TypeScript in `web/node_modules` (Node from PyPI with `uvx`, nothing in the system) |
 | `scripts/install_review_service.sh` | installs, updates or removes the `speedlimits-web` service | systemd, `/etc/speedlimits-web.env`, `.env` |
+| `scripts/setup_internal_access.py` | sets the internal Authentik hosts, proxy, proof and administrator group | `/etc/speedlimits-web.env`, the service needs a restart |
 | `scripts/setup_guest_access.sh` | opens or closes the portal to reviewers from outside: the proxy's address, the public name and a secret that is never printed | `/etc/speedlimits-web.env`, the service needs a restart |
 | `scripts/gpu_remote.sh COMMAND...` | the GPU runner ([#77](https://github.com/cristianku/sunnypilot.smartspeed/issues/77)): on the site's machine, which has no card (CT 1310 on serverone2), the panel runs every training, regression, replay, road labeler and Fit box through it. It only connects to CT 131 (serverone-ai) when it is already up, and never powers anything on or off: Cristian or cluster-admin start serverone-ai and CT 131 first. It copies the code as it is here (commit + changes not committed) and the data root (rsync, never `--delete`; the review databases as a consistent copy), runs the job on a free V100 there and streams its log, brings the progress back every 5 s and the results at the end (`rsync --update`, everything but `annotations/`, `logs/`, `tmp/`). **Stop** stops it there too. `--status` says whether CT 131 answers | writes in `data/` here and on CT 131; never the CPU: exit code 75, with "ask Cristian or cluster-admin to start serverone-ai and CT 131", when CT 131 is off or no card is free |
 | `scripts/setup_v100_training_env.sh` | creates `.venv-gpu` (`helpers/3_train.sh` runs it too) | installs packages |

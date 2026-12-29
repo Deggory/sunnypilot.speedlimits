@@ -4,8 +4,8 @@
 The server reads the pre-annotation reports (read-only) and writes the reviewed
 frames into the review database (:mod:`nnslr_tools.review_db`). It listens on
 127.0.0.1 by default; on any other address a browser signs in as the administrator
-(:mod:`nnslr_tools.review_auth`, name and password; the first visit creates it with
-the access token as setup code), and agents send the access token in a header.
+through Authentik on the configured internal hosts, otherwise with the local account
+(:mod:`nnslr_tools.review_auth`). Agents send the access token in a header.
 
 Besides the page it serves the REST API ``/api/v1`` and, when the optional MCP
 SDK is installed, the MCP Streamable HTTP endpoint ``/mcp``
@@ -53,7 +53,7 @@ from nnslr_tools.review_auth import SESSION_MAX_SECONDS, AdminAuth, auth_dir
 # [site-login] - END
 # [guest-reviewers] - START
 from nnslr_tools.review_access import (GUEST_PREFIX, KIND_KEYS, NOT_ASSIGNED, SIGN_OUT_ADDRESS, WORK_KINDS, WORK_LINKS, Assignments,
-                                       GuestAccess, guest_rule, scrubbed)
+                                       GuestAccess, InternalAccess, guest_rule, scrubbed)
 # [guest-reviewers] - END
 from nnslr_tools.pages import (CONTROL_TABS, GUEST_HOME, OLD_ADDRESSES, render_account, render_control, render_guest,
                                render_login, render_problem, render_review, review_data, signs_address)
@@ -299,6 +299,7 @@ class ReviewApp(ReviewService):
         # [guest-reviewers] - START
         # On 127.0.0.1 there is no proxy and no outside.
         self.access = GuestAccess.from_env() if require_token else GuestAccess()
+        self.internal = InternalAccess() if require_token else None
         self.assignments = Assignments(auth_dir(root))
         self.guest_slots = threading.BoundedSemaphore(GUEST_CONNECTIONS)
         # [guest-reviewers] - END
@@ -700,6 +701,7 @@ def make_handler(app: ReviewApp):
             try:
                 # [guest-reviewers] - START
                 self.guest = None
+                self.sso = None
                 try:
                     self.guest = app.access.guest_of(self.client_address[0], self.headers)
                 except ReviewRejected as exc:
@@ -751,6 +753,18 @@ def make_handler(app: ReviewApp):
             if path == '/mcp' or path == '/api/v1' or path.startswith('/api/v1/'):
                 self._external(method, path, query)
                 return
+            # Only browser routes use internal SSO. The public gateway has already restricted its requests above.
+            if app.internal is not None and self.guest is None:
+                try:
+                    self.sso = app.internal.admin_of(self.client_address[0], self.headers)
+                except ReviewRejected as exc:
+                    self.close_connection = True
+                    self._problem(exc.status, exc.reason, exc.message, api)
+                    return
+                if self.sso is not None and path in AUTH_ROUTES:
+                    self.close_connection = True
+                    self._problem(403, 'managed_account', 'This account is managed by Authentik.', True)
+                    return
             if method not in ('GET', 'POST'):
                 self._problem(405, 'method_not_allowed', 'Method not allowed.', api)
                 return
@@ -801,7 +815,7 @@ def make_handler(app: ReviewApp):
             """A browser signed in as the administrator, or an agent with the access token in a header
             (X-Review-Token, as for /api/v1: a page cannot make another site send it). A guest got here through
             _guest_refused; the token and the cookie count for nothing on their way in."""
-            if not app.require_token or self.guest is not None:
+            if not app.require_token or self.guest is not None or self.sso is not None:
                 return True
             if app.token_matches(self.headers.get('X-Review-Token')):
                 return True
@@ -809,7 +823,7 @@ def make_handler(app: ReviewApp):
 
         def _session(self):
             """The session token of this request when it is signed in, otherwise None."""
-            if app.auth is None or self.guest is not None:
+            if app.auth is None or self.guest is not None or self.sso is not None:
                 return None
             # Plain "name=value; name=value" split: the browser also sends the
             # cookies of other web apps on this host (any port), and a value our
@@ -837,6 +851,8 @@ def make_handler(app: ReviewApp):
             """Who makes this request, for the record of a choice: (name, how it was recognised)."""
             if self.guest is not None:
                 return GUEST_PREFIX + self.guest, 'reviewer'
+            if self.sso is not None:
+                return 'authentik/' + self.sso.uid, 'sign-in'
             if app.auth is None:
                 return None, 'local'
             if self._session() is not None:
@@ -844,6 +860,9 @@ def make_handler(app: ReviewApp):
             return None, 'token'
 
         def _auth_state(self):
+            if self.sso is not None:
+                return {'configured': True, 'signed_in': True, 'local': False, 'user': self.sso.username,
+                        'role': 'admin', 'sign_out': SIGN_OUT_ADDRESS}
             if self.guest is not None:
                 return {'configured': True, 'signed_in': True, 'local': False, 'user': self.guest, 'role': 'reviewer',
                         'sign_out': SIGN_OUT_ADDRESS}
@@ -2233,7 +2252,7 @@ def make_handler(app: ReviewApp):
             # [box-fit] - END
             body = self._read_json()
             # [guest-reviewers] - START
-            if self.guest is not None and isinstance(body, dict):
+            if (self.guest is not None or self.sso is not None) and isinstance(body, dict):
                 # The server says who saved it and that a person did, whatever the page sends.
                 body = {key: value for key, value in body.items() if key not in ('reviewer_kind', 'override_human_review')}
                 body['reviewer'] = self._who()[0]
@@ -2676,7 +2695,7 @@ def make_handler(app: ReviewApp):
             else:
                 nonce = secrets.token_urlsafe(18)
                 page = render_problem(status, message, nonce, drive=reason == 'unknown_route', guest=self.guest is not None,
-                                      uninvited=reason == 'not_a_reviewer')
+                                       uninvited=reason in ('not_a_reviewer', 'not_an_admin'))
                 self._send(status, 'text/html; charset=utf-8', page.encode('utf-8'),
                            "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; "
                            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")

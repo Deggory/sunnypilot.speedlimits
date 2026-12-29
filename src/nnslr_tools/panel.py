@@ -3065,6 +3065,9 @@ class Panel:
             temporary = self.root / 'tmp'
             temporary.mkdir(parents=True, exist_ok=True)
             environment = dict(os.environ, NNSLR_DATA_ROOT=str(self.root), TMPDIR=str(temporary), **start_env)
+            # The proxy proofs belong to the web process, never to a training or an upload.
+            environment.pop('NNSLR_INTERNAL_PROXY_SECRET', None)
+            environment.pop('NNSLR_PROXY_SECRET', None)
             if fetch_python:
                 environment[FETCH_PYTHON_ENV] = fetch_python
             # Its own progress file (nnslr_tools.progress): two jobs at once never read each other's.

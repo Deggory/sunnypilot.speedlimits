@@ -26,7 +26,8 @@ const readOnly = computed(() => auth.value !== null && !auth.value.signed_in && 
 function show(state: AuthState): void {
   auth.value = state;
   const many = state.sessions !== undefined && state.sessions > 1;
-  who.value = 'Signed in as ' + (state.user ?? '') + (many ? ', on ' + state.sessions + ' browsers.' : '.');
+  who.value = 'Signed in as ' + (state.user ?? '') +
+    (state.sign_out ? ' through Authentik.' : many ? ', on ' + state.sessions + ' browsers.' : '.');
 }
 
 async function signOut(everywhere: boolean): Promise<void> {
@@ -74,12 +75,15 @@ onMounted(() => {
     <section v-if="account" class="card state-box">
       <h2>Administrator</h2>
       <p id="admin-sub">{{ who }}</p>
-      <div class="buttons">
+      <div v-if="auth?.sign_out" class="buttons">
+        <a class="btn" :href="auth.sign_out">Sign out</a>
+      </div>
+      <div v-else class="buttons">
         <button id="btn-signout" class="btn" type="button" @click="signOut(false)">Sign out</button>
         <button id="btn-signout-all" class="btn danger" type="button" @click="signOut(true)">Sign out everywhere</button>
       </div>
     </section>
-    <section v-if="account" class="card state-box">
+    <section v-if="account && !auth?.sign_out" class="card state-box">
       <h2>Change the password</h2>
       <form id="password-form" class="auth-form" novalidate @submit.prevent="changePassword">
         <input type="text" name="username" autocomplete="username" hidden>
