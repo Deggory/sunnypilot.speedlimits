@@ -16,6 +16,7 @@ import {isoWhen, plural, thousands} from '../common/format';
 import type {ActionName, ActionOptions, ActionState, Activity, BrainLabels, CutterFamilies, Job, JobProgress as Progress, LogChunk,
   ModelRole, ModelVersion, PanelStatus, PipelineAction, TrainingStart, TrainSettingsAction, TrainSettingsPayload} from '../common/panel-types';
 import ActionList from './ActionList.vue';
+import BigModelPicker from './BigModelPicker.vue';
 import {useBrainChoices} from './brain-choices';
 import BrainChoices from './BrainChoices.vue';
 import BrainFlow from './BrainFlow.vue';
@@ -42,12 +43,12 @@ const props = defineProps<{status: PanelStatus | null}>();
 const emit = defineEmits<{run: [name: ActionName, state: ActionState, start?: TrainingStart, options?: ActionOptions]; stop: [job: Job];
   details: [job: Job]; pipeline: [steps: {action: PipelineAction; options: ActionOptions}[], text: string]; stopPipeline: []}>();
 
-/** The page as an app: one line of data, then one network at a time (Cutter, Classifier, Brain, the whole Pipeline),
+/** The page as an app: one line of data, then one network at a time (Cutter, Classifier, Brain, Big Model, the whole Pipeline),
  * whose Train button becomes its progress, in the same place, while it trains. Applicability's training is in
  * Models › Review helpers (#91); the pipeline's Applicability step shows in the pipeline's queue. */
-type Section = 'cutter' | 'classifier' | 'brain' | 'pipeline';
+type Section = 'cutter' | 'classifier' | 'brain' | 'big-model' | 'pipeline';
 const SECTIONS: {key: Section; label: string}[] = [{key: 'cutter', label: 'Cutter'}, {key: 'classifier', label: 'Classifier'},
-  {key: 'brain', label: 'Brain'}, {key: 'pipeline', label: 'Pipeline'}];
+  {key: 'brain', label: 'Brain'}, {key: 'big-model', label: 'Big Model'}, {key: 'pipeline', label: 'Pipeline'}];
 function sectionOf(action: ActionName): Section | null {
   if (action === 'train_cutter') return 'cutter';
   if (action === 'train_classifier') return 'classifier';
@@ -71,8 +72,8 @@ const pipelineRunning = computed(() => props.status?.pipeline?.state === 'runnin
 const runningSections = computed(() => SECTIONS.map((item) => item.key)
   .filter((key) => jobFor(key)?.state === 'running' || activitiesFor(key).length > 0 || (key === 'pipeline' && pipelineRunning.value))
   .sort((a, b) => Number(b === 'pipeline' && pipelineRunning.value) - Number(a === 'pipeline' && pipelineRunning.value)));
-/** #pipeline in the address (Train all of the Overview) opens the pipeline. */
-const picked = ref<Section | null>(location.hash === '#pipeline' ? 'pipeline' : null);
+/** Direct links, including #pipeline from Train all on the Overview. */
+const picked = ref<Section | null>(SECTIONS.find(({key}) => location.hash === '#' + key)?.key ?? null);
 /** The section shown: the one picked, else the one training (the pipeline first), else the cutter. */
 const section = computed({
   get: (): Section => picked.value ?? runningSections.value[0] ?? 'cutter',
@@ -334,7 +335,7 @@ const numbers = computed(() => {
 
   <!-- What the networks learn from, in one line; the reviews not imported yet lead to Data › Training dataset, where they are
        imported. -->
-  <a class="card data-strip" href="/dataset" aria-label="What the networks learn from: open the dataset">
+  <a v-if="section !== 'big-model'" class="card data-strip" href="/dataset" aria-label="What the networks learn from: open the dataset">
     <span class="data-texts"><span class="data-line"><strong>{{ numbers ? thousands(numbers.objects) : '–' }}</strong> objects on
       <strong>{{ numbers?.frames === null || !numbers ? '–' : thousands(numbers.frames) }}</strong> frames of
       {{ numbers ? plural(numbers.inDataset, 'drive') : '–' }}</span>
@@ -346,7 +347,8 @@ const numbers = computed(() => {
     <span class="data-chev" aria-hidden="true">›</span>
   </a>
 
-  <section class="card role-card train-section" :id="'train-' + section" :data-role="section" aria-live="polite">
+  <BigModelPicker v-if="section === 'big-model'"/>
+  <section v-else class="card role-card train-section" :id="'train-' + section" :data-role="section" aria-live="polite">
     <p v-if="section === 'cutter'" class="role-what">SignNet, the same network the comma runs: it finds every box that could be a sign at the top of the frame. It must miss nothing: the classifier drops its false boxes.</p>
     <p v-else-if="section === 'classifier'" class="role-what">Says what each box of the cutter is: a speed value, end of limit, another sign and its kind, or not a sign.</p>
     <p v-else-if="section === 'brain'" class="role-what">The comma’s vision limit: one network with memory that says the speed to hold, four
