@@ -61,6 +61,12 @@ function question(name: ActionName, state: ActionState, start: TrainingStart | n
       text: 'Replays every certified drive not replayed with these networks yet through the car’s own vision loop, on the GPU, one '
         + 'after the other, and compares each with what was certified. It trains nothing and changes nothing on the car.'};
   }
+  if (name === 'train_big_model') {
+    return {title: state.label + '?', action: 'Start training',
+      text: `This uses one GPU for ${options?.big_steps} steps with a batch of up to ${options?.big_batch}. `
+        + (options?.big_task === 'tune' ? 'Saves a new local ONNX with the updated action policy.'
+          : 'Saves a new local student checkpoint. The teacher stays frozen.')};
+  }
   if (name === 'train_brain') {
     const works = options?.works === 'off' ? ' Without the roadworks.' : '';
     const mean = (options?.pool === 'mean' ? ' With the picture as a mean.' : '')
@@ -221,6 +227,7 @@ const STOP_TEXT: Partial<Record<ActionName, string>> = {
   train_cutter: 'This training is lost: training again starts a new run from the beginning.',
   train_decider: 'The applicability networks already trained stay; training again starts a new run.',
   train_brain: 'The seeds already trained stay in Models; training again starts a new run.',
+  train_big_model: 'Only finished models are saved. Stopping loses the steps of this run.',
   ai_review: 'The frames already saved stay saved; the others are left to review.',
   networks_prepare: 'Nothing is kept: preparing again starts over.',
   networks_publish: 'What Hugging Face already received may stay there.',

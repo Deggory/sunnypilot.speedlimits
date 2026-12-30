@@ -1089,6 +1089,10 @@ def make_handler(app: ReviewApp):
             if path == '/api/panel/train-settings':
                 self._json(200, app.panel.train_settings())
                 return
+            if path == '/api/panel/big-model':
+                from nnslr_tools import big_model
+                self._json(200, big_model.choices(app.panel.root))
+                return
             # What the labels of Speed review give the brain's training today, for Train › Brain.
             if path == '/api/panel/brain-labels':
                 self._json(200, app.panel.brain_labels())
@@ -2196,6 +2200,14 @@ def make_handler(app: ReviewApp):
                     # The brain of a replay ({"replay": run}, Models › brain): even null is passed, to be refused,
                     # never dropped into a replay of no brain.
                     options.update((key, body[key]) for key in ('replay',) if isinstance(body, dict) and key in body)
+                    # A Big Model job requires every choice explicitly. Reject unknown or mistyped
+                    # fields instead of dropping them and launching a different training.
+                    from nnslr_tools.big_model import OPTIONS as big_options
+                    if isinstance(body, dict):
+                        if run.group(1) == 'train_big_model':
+                            options = body
+                        else:
+                            options.update((key, body[key]) for key in big_options if key in body)
                     options = options or None
                     # [ai-reviewer] - END
                     job = app.panel.start(run.group(1), options)

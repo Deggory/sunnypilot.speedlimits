@@ -76,6 +76,12 @@ Adds `pycapnp` and `zstandard` for `nnslr log-metadata`, `nnslr align-route` and
 
 The first run of a day downloads that day's GNSS orbits and ionosphere maps (laika, from comma's public gnss-data mirror on GitHub, no account) into `/tmp/gnss`. **Read the map** (Data › Drives) does not run the localizer. It uses tracks already available where they agree with GPS, and uses GPS from the logs for the other frames. Its GPS step picks up any newer tracks on the next run.
 
+### Training › Big Model (optional)
+
+Use the same `NNSLR_DISTILL_ROOT` as the localizer, with the `openpilot.distill` training code (tested against the interfaces at `4d53540`) and its V100 environment (`uv sync --extra v100` in that checkout). This supplies PyTorch, CUDA ONNX Runtime, NVDEC and the `supervised` modules. The panel starts `nnslr_tools.big_model_train` with that interpreter on one free local GPU. There is no CPU training mode.
+
+Read the drive logs and localize the dashcam drives first. The worker links both cameras and the existing localizer files into a temporary dataset. It downloads the selected queue-format ONNX from the pinned Hugging Face revision on first use (about 0.8 GB per model), checks its SHA-256 and keeps it in `data/big_model/sources/`. New students also need access to timm's ImageNet weights on first use. Allow space in `data/big_model/runs/` for each new ONNX or student, its settings, metrics and final checksum. Only a completed `result.json` makes a run selectable.
+
 ### The OpenStreetMap maps (downloaded by themselves)
 
 The map's limits (**Read the map**, on Data › Drives: Map now and the Server today lane of the drive player) read the Geofabrik extracts of OpenStreetMap in `data/raw/osm/`. You no longer download them by hand. Each run first looks for the extracts the drives need (`scripts/osm_maps.py`, step b. of `helpers/road_types.sh`) and downloads the missing ones from download.geofabrik.de: a Swiss drive needs Switzerland, a drive near Basel needs Alsace or Baden-Württemberg too, and a drive in the US needs its state. A few positions on a lake or the sea, or a GPS fix that jumped there, never start the download of a whole region such as us-midwest or the US. Only Geofabrik's index and the extracts are fetched, so no position of the drives leaves the server. A run downloads at most 5 GB and leaves 2 GB free on the disk. An extract is kept only when it is whole and its md5 matches. The space needed is the size of the extracts: about 550 MB for Switzerland, 650 MB for Baden-Württemberg, 200 to 400 MB for most US states.

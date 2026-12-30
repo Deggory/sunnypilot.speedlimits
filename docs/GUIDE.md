@@ -50,6 +50,16 @@ You can run the helpers again whenever you like: work already done is skipped. `
 
 ## 2. The web panel
 
+### Training › Big Model
+
+Choose a Chestnut driving model under **Start from**. **Fine-tune** trains its on-policy transformer and action head on longitudinal acceleration from the localized drives. The other three action channels are fitted to the original model's outputs. Vision stays frozen. The result is a new streaming ONNX with the same inputs and outputs.
+
+**Distill** uses that selection as the frozen teacher. Choose **New student** (ConvNeXt Pico with ImageNet weights) or a finished student. The smaller model learns from both the teacher and the recordings. It saves PyTorch weights.
+
+Both jobs use one free local GPU. The count is for localized dashcam segments with both camera files, excluding Distill's holdout. Each sample uses nine steps at 5 Hz, with two frames per camera per step, packed as 12 × 128 × 256 per camera. HD road frames are scaled to the camera calibration before warping. The driving model uses the recorded motion, independently of the Brain's Speed review corrections.
+
+Set the number of optimizer **Steps** and the maximum **Batch size**, then start the job. The page shows download progress, steps and loss. **Stop** discards unfinished training. **Finished runs › Use weights** starts a new run from saved weights with a fresh optimizer. A fine-tuned ONNX can also be selected as a teacher. Results stay on the server.
+
 ### Automatic speed targets from interventions
 
 **Prepare** and **Read the logs** select your dashboard speed automatically when you take over from openpilot

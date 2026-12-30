@@ -1,0 +1,126 @@
+"""Training › Big Model. The panel and its isolated Distill worker share this contract."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from nnslr_tools import localized
+
+OPTIONS = ('big_source', 'big_task', 'big_steps', 'big_batch', 'big_student')
+JOB = re.compile(r'[0-9]{8}-[0-9]{6}-train_big_model')
+OUTPUT = {'tune': 'big_driving_supercombo.onnx', 'distill': 'supercombo.pt'}
+REPOSITORY = 'https://huggingface.co/commaai/openpilot_driving_models'
+REVISION = '579406b426fe1f98066f27a5463522ea980f9087'
+# Checkpoint, sunnypilot Chestnut catalog name/date, Hugging Face LFS SHA-256 at REVISION.
+CATALOG = {
+    '0468a55e-bf03-45c9-a32e-e5d05f42b412/24576': ('Impala v1.2 · 16 Dec 2026', '1c0b59d6b9e5a499cf491bdd7020303f30bd2b022a5fba68ca57d42f4cb2627d'),
+    '3b61cf0d-354e-4e73-b2a1-2abb5df26500/24576': ('Impala v1.1 · 14 Dec 2026', 'd7767e9228fd795b4221a40d35812819a9bb139917e2030064e9205d3b2572a9'),
+    'c5a2b4de-7dd6-407d-bb01-051c67e1716e/24576': ('Impala · 8 Dec 2026', '4372a461bf5f28e4b85d9e9c9606f7c4d20430e195e4bba87b3db7d76c1f776d'),
+    '96459b27-133d-440c-9c50-3eb0f95bcb58/32768': ('Springbock · 8 Dec 2026', '833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432'),
+    'f835f455-7196-4230-b07e-b2108db6ffb5/24576': ('Warthog · 2 Dec 2026', '4eca9a8288968bf0a7d2e0d783b2d4cf02438ed189b06d25380872f06ec7c772'),
+    '3f1a78e6-9a79-4d85-b796-1cd573bd5a3a/32768': ('Fairy Tale v1.1 · 20 Nov 2026', 'be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7'),
+    'e0623b24-06b0-46e7-9f2b-79d38cfea203/32768': ('Fairy Tale · 18 Nov 2026', 'bc125a9af33033ded89ac1886e27dbbe296da285275b2eb8fc0b5edb35b56c41'),
+    'ea2f516f-f758-42be-a245-913bb818a64f/32768': ('Light Speed 2 · 4 Nov 2026', '909a140019050a9d7f00db22dd4f4085928d2af9474a82244672ddab964f95a8'),
+    'f22b8b34-0983-4185-a453-a87b73798d61/16384': ('Light Speed v1.1 · 29 Oct 2026', '6274eb4a3f3eb7ad1ab341d222bbba2ba709b06645dbbd15ac4971d6cb22ab21'),
+    '6b5b705f-4a05-4f30-9c37-9c51b8dc5ffc/12800': ('Train Track · 16 Oct 2026', 'ceb38c593005b3338aee4ca057d5ad9ee64c58f8fdba0b41641a9d4cc6c36e36'),
+    '1365126a-e71e-4778-be00-8ab92dc82c09/12864': ('Mountain Dew v3 · 14 Oct 2026', '35976b11be3904eb78e32f7dc55a6abf8e9433ac5aa391a1998f1e9ce001b199'),
+    '8d736683-fed4-4e48-96fd-eae5d9d5bc56/12864': ('Mountain Dew · 10 Oct 2026', '87fe86ca0813c099efddf9173ba503be2e40ea4c5362c36812a44141f4cb07d4'),
+    'f78ed37d-afad-4dbc-8050-40ea885eedde/12864': ('Cinque Terre v3 · 17 Sep 2026', '404a18cfd86d29637d20c697dfde245bb47c666ae016730ab674c65f4d1e1aa4'),
+}
+
+
+def missing() -> str:
+    distill = localized.distill_root()
+    if not os.access(distill / '.venv/bin/python', os.X_OK) or not all(
+            (distill / 'supervised' / name).is_file() for name in
+            ('big_model.py', 'dataset.py', 'train.py', 'onnx_helpers.py', 'model_for_inference.py', 'checkpoints.py', 'model.py')):
+        return 'the openpilot.distill training environment is missing'
+    return ''
+
+
+def segments(root: Path) -> dict[str, tuple[Path, Path]]:
+    """A read-only inventory. Do not localize, scan logs or open videos on a page request."""
+    from nnslr_tools.drive_review import db_path
+    from nnslr_tools.speed_review import dashcam_drive
+
+    db = db_path(root)
+    if not db.is_file():
+        return {}
+    with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        rows = conn.execute("SELECT route, summary FROM scans WHERE state='done' AND summary IS NOT NULL")
+        routes = [route for route, summary in rows if dashcam_drive(json.loads(summary))]
+    result = {}
+    for route in routes:
+        # Distill parses the route and segment together as a hexadecimal number.
+        if not re.fullmatch(r'[0-9a-f]{8}--[0-9a-f]{10}', route):
+            continue
+        raw = root / 'raw/routes' / route
+        if not raw.is_dir():
+            continue
+        for folder in raw.iterdir():
+            if not folder.name.isdigit():
+                continue
+            number = int(folder.name)
+            track = localized.track_path(root, route, number)
+            if track is None or not (track.parent / 'frame_info.safetensors').is_file():
+                continue
+            if not all((folder / f).is_symlink() or (folder / f).is_file() for f in ('fcamera.hevc', 'ecamera.hevc')):
+                continue
+            key = localized.distill_dir(route, number).name
+            # Keep Distill's holdout out of both kinds of training (Comma5kDataset).
+            if hash(int(key, 16)) % 10:
+                result[key] = (folder, track.parent)
+    return result
+
+
+def runs(root: Path) -> dict[str, dict]:
+    """Only complete local artifacts. The worker writes result.json last, atomically."""
+    found = {}
+    for path in sorted((root / 'big_model/runs').glob('*/result.json'), reverse=True):
+        run = path.parent.name
+        if not JOB.fullmatch(run) or path.parent.is_symlink():
+            continue
+        try:
+            info = json.loads(path.read_text())
+            artifact = path.parent / OUTPUT[info['task']]
+            if (info['base'] in CATALOG and artifact.is_file() and not artifact.is_symlink()
+                    and artifact.stat().st_size and re.fullmatch('[0-9a-f]{64}', info['sha256'])
+                    and (info['source'] in CATALOG or JOB.fullmatch(info['source']))
+                    and info['batch'] in (1, 2, 4, 8) and isinstance(info['steps'], int)
+                    and math.isfinite(info['loss']) and isinstance(info['finished'], str)):
+                found[run] = info
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return found
+
+
+def choices(root: Path) -> dict:
+    sources = [{'key': key, 'title': title, 'url': f'{REPOSITORY}/blob/{REVISION}/{key}/{OUTPUT["tune"]}'}
+               for key, (title, _) in CATALOG.items()]
+    return {'sources': sources, 'segments': len(segments(root)), 'runs': [
+        {'key': key, 'title': CATALOG[item['base']][0], 'task': item['task'], 'steps': item['steps'],
+         'source': item['source'], 'batch': item['batch'], 'loss': item['loss'], 'finished': item['finished']}
+        for key, item in runs(root).items()]}
+
+
+def validate(root: Path, options: dict) -> str:
+    """Check the complete request and return the job label, including the base model."""
+    if set(options) != set(OPTIONS) or not all(isinstance(v, str) for v in options.values()):
+        raise ValueError('Choose the model, task, steps, batch size and student.')
+    source, task, steps, batch, student = (options[name] for name in OPTIONS)
+    if task not in OUTPUT or not re.fullmatch('[1-9][0-9]{0,5}', steps) or int(steps) > 100000:
+        raise ValueError('Choose Fine-tune or Distill and 1 to 100,000 steps.')
+    if batch not in ('1', '2', '4', '8'):
+        raise ValueError('Choose a batch size of 1, 2, 4 or 8.')
+    local = runs(root)
+    if source not in CATALOG and local.get(source, {}).get('task') != 'tune':
+        raise ValueError('Choose a catalog model or a finished Big Model.')
+    if student != 'fresh' and (task != 'distill' or local.get(student, {}).get('task') != 'distill'):
+        raise ValueError('Choose a finished student for distillation.')
+    base = source if source in CATALOG else local[source]['base']
+    return ('Fine-tune ' if task == 'tune' else 'Distill from ') + CATALOG[base][0].split(' · ')[0]

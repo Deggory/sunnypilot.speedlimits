@@ -175,6 +175,8 @@ STEPS = {'fetch': FETCH_STEPS, 'fetch_connect': CONNECT_STEPS, 'prepare': PREPAR
          'train_continue': TRAIN_STEPS, 'train_resume': TRAIN_STEPS, 'train_classifier': CLASSIFIER_STEPS,
          'train_cutter': CUTTER_STEPS, 'train_decider': DECIDER_STEPS,
          'train_brain': BRAIN_STEPS, 'regression': REGRESSION_STEPS,
+         'train_big_model': (('source', 'Check model and drives', 5), ('big_model', 'Train on dashcam drives', 90),
+                             ('weights', 'Save the weights', 5)),
          'simulate': SIMULATE_STEPS, 'update': UPDATE_STEPS,
          'ai_review': AI_REVIEW_STEPS,
          'measure_ai_reviewer': AI_MEASURE_STEPS, 'networks_prepare': NETWORKS_PREPARE_STEPS,
@@ -185,7 +187,7 @@ STEPS = {'fetch': FETCH_STEPS, 'fetch_connect': CONNECT_STEPS, 'prepare': PREPAR
          'networks_github_restore': GITHUB_RESTORE_STEPS}
 # The actions whose percent is the weighted sum of their steps (the AI's: its frames done, from its reports).
 WEIGHTED = ('train', 'train_continue', 'train_resume', 'train_classifier', 'train_cutter', 'train_decider',
-            'train_brain', 'regression', 'simulate', 'dataset', 'ai_review',
+            'train_brain', 'train_big_model', 'regression', 'simulate', 'dataset', 'ai_review',
             'measure_ai_reviewer', 'networks_prepare', 'networks_publish', 'road_types', 'send_to_car',
             'try_on_comma', 'comma_restore', 'road_labeler_train', 'road_labeler_predict',
             'box_fit_train', 'networks_github_save', 'networks_github_restore', 'interventions')
@@ -207,6 +209,7 @@ DECIDER_PIPELINE = {1: 'checks', 2: 'checks', 3: 'experiment_b_crop', 4: 'experi
 SUBSTEPS = {'train_classifier': (7, CLASSIFIER_PIPELINE), 'train_cutter': (None, CUTTER_PIPELINE),
             'train_decider': (5, DECIDER_PIPELINE),
             'train_brain': (6, BRAIN_PIPELINE_SIX),
+            'train_big_model': (3, {1: 'source', 2: 'big_model', 3: 'weights'}),
             'regression': (3, {1: 'openpilot', 2: 'signs', 3: 'brains'}),
             'simulate': (2, {1: 'networks', 2: 'replay'}),
             'networks_prepare': (4, {1: 'cutter', 2: 'classifier', 3: 'decider', 4: 'package'}),
@@ -742,6 +745,7 @@ def steps_of(action: str, two_stages: bool = False, signnet: bool = False) -> tu
 
 # The tasks that report their own progress (nnslr_tools.progress) and the step they belong to.
 TASK_STEPS = {'import': 'import', 'validate': 'split', 'split': 'split', 'detector': 'detector',
+              'big_model': 'big_model', 'big_download': 'source',
               'interventions': 'interventions',
               'reader': 'reader', 'evaluate': 'evaluate', 'hard_examples': 'export', 'export': 'export',
               # scripts/run_classifier.sh: the mining of the cutter's false boxes, the classifier, the chain.

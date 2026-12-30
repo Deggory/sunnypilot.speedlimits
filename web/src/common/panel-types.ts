@@ -2,7 +2,7 @@
 import type {AiState} from './ai-types';
 
 export type ActionName = 'fetch' | 'fetch_connect' | 'prepare' | 'prepare_again' | 'measure_proposer' | 'setup_vlm' | 'dataset' | 'train' | 'train_continue' | 'train_resume' | 'train_classifier'
-  | 'train_cutter' | 'train_decider' | 'train_brain' | 'regression' | 'update' | 'ai_review' | 'measure_ai_reviewer' | 'networks_prepare' | 'networks_publish'
+  | 'train_cutter' | 'train_decider' | 'train_brain' | 'train_big_model' | 'regression' | 'update' | 'ai_review' | 'measure_ai_reviewer' | 'networks_prepare' | 'networks_publish'
   | 'road_types' | 'interventions' | 'send_to_car' | 'try_on_comma' | 'comma_restore' | 'mapillary_locations' | 'mapillary_windows'
   | 'road_labeler_train' | 'road_labeler_predict' | 'box_fit_train' | 'simulate' | 'networks_github_save'
   | 'networks_github_restore' | 'brain_replay';
@@ -52,6 +52,11 @@ export interface ProposersPayload {
 /** The options of an action: the signs the cutter finds, the proposer of a preparation, or what an AI review
  * reviews (the route, the provider, save yes or no, how many frames at most, as text). */
 export interface ActionOptions extends Partial<CutterOptions> {
+  big_source?: string;
+  big_task?: 'tune' | 'distill';
+  big_steps?: string;
+  big_batch?: string;
+  big_student?: string;
   /** The drive in comma connect (fetch_connect): its link, or <dongle>|<route>. */
   link?: string;
   proposer?: Proposer;

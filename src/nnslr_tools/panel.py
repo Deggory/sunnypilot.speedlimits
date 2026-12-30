@@ -31,6 +31,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from nnslr_tools import big_model
 from nnslr_tools.car_release import CAR_SCRIPT, brain_refused, build_pending, car_missing
 from nnslr_tools.comma_trial import TRY_SCRIPT, CommaProbe, read_trial, trial_missing
 from nnslr_tools.job_progress import last_line, progress, with_step_progress
@@ -229,6 +230,7 @@ BRAIN_SIGN_NETWORKS = {'sign_cutter': ('cutter', 'NNSLR_BRAIN_CUTTER'),
 # The GPU memory Qwen3-VL-8B takes in float16 (scripts/setup_vlm.sh: 17.5 GB), with a margin for one frame.
 QWEN_GPU_MB = 18 * 1024
 ACTION_OPTIONS = {'train_cutter': ('size', 'families', 'start', 'mapillary', 'region', 'share'), 'train_decider': ('start',),
+                  'train_big_model': big_model.OPTIONS,
                   'train_brain': ('works', 'road', 'types', 'driver', 'pool', 'seeds', 'start', 'sign_cutter',
                                    'sign_classifier', 'users', 'routes_from', 'map', 'applicability', 'number_path',
                                    'picture', 'keep', 'balance', 'stand', 'encoder', 'future_speed', 'speed_tolerance', 'epochs'),
@@ -493,6 +495,7 @@ ACTIONS = {
     'train_cutter': {'label': 'Train the cutter', 'group': 'train', 'command': [CUTTER_SCRIPT]},
     'train_decider': {'label': 'Train applicability', 'group': 'train', 'command': [DECIDER_SCRIPT]},
     'train_brain': {'label': 'Train the brain', 'group': 'train', 'command': [BRAIN_SCRIPT]},
+    'train_big_model': {'label': 'Big Model', 'group': 'train', 'command': ['-u', '-m', 'nnslr_tools.big_model_train']},
     'regression': {'label': 'Run the regression', 'group': 'train', 'command': [REGRESSION_SCRIPT]},
     # A trained brain replayed on its validation and test drives (BRAIN_REPLAY_SCRIPT; start() adds the run): no weight
     # moves. In the train group: a card of its own, the pictures of a partition sit on it.
@@ -607,7 +610,7 @@ RUNNING_NAMES = {'fetch': 'a download from the comma', 'fetch_connect': 'a downl
                  'dataset': 'an import of the reviews', 'train': 'a training', 'train_continue': 'a training',
                  'train_resume': 'a training', 'train_classifier': 'a classifier training',
                  'train_cutter': 'a cutter training', 'train_decider': 'a decider training',
-                 'train_brain': 'a brain training', 'regression': 'a regression run',
+                 'train_brain': 'a brain training', 'train_big_model': 'a Big Model training', 'regression': 'a regression run',
                  'brain_replay': 'a replay of a brain', 'simulate': 'a replay of a drive',
                  'road_labeler_train': 'a road labeler training', 'road_labeler_predict': 'a road labeler run',
                  'box_fit_train': 'a training of Fit box',
@@ -665,7 +668,7 @@ TRAIN_ALONE = ('dataset', 'train', 'train_continue', 'train_resume', 'setup_vlm'
 # Never two of the same: each writes files of its own kind that a second one would write too (the brain's labels, the
 # regression's results, the replays of the drives and the export of the versions in use, the road labeler's marks, the
 # proposers' measures).
-TRAIN_ONCE = ('train_brain', 'brain_replay', 'regression', 'simulate', 'road_labeler_train', 'road_labeler_predict', 'measure_proposer')
+TRAIN_ONCE = ('train_brain', 'train_big_model', 'brain_replay', 'regression', 'simulate', 'road_labeler_train', 'road_labeler_predict', 'measure_proposer')
 # Never together: the regression runs the brains along the drives the brain learns from, and the road labeler's run
 # writes the labels of Speed review the brain, the regression and a new road labeler read.
 TRAIN_APART = (frozenset(('train_brain', 'regression')), frozenset(('train_brain', 'road_labeler_predict')),
@@ -681,7 +684,7 @@ TERMINAL_KINDS = {'cutter training': 'train_cutter', 'brain training': 'train_br
 # The actions that take a card of their own, the free one of lowest index: none starts while every card is busy.
 EXCLUSIVE_GPU = ('train', 'train_continue', 'train_resume', 'train_classifier', 'train_cutter', 'train_decider',
                  'train_brain', 'brain_replay', 'regression', 'measure_proposer', 'setup_vlm', 'road_labeler_train',
-                 'road_labeler_predict', 'box_fit_train')
+                 'road_labeler_predict', 'box_fit_train', 'train_big_model')
 # The actions that share a card: the one with the most free memory, refused only when it has less than they need. The
 # replay of a drive takes about 1 GB of a V100 (NVDEC and the networks under onnxruntime), never the CPU.
 SHARED_GPU = {'simulate': 2 * 1024}
@@ -703,7 +706,7 @@ GPU_PROPOSERS = ('vietnam', 'ours', 'qwen')
 REMOTE_GPU_SCRIPT = 'scripts/gpu_remote.sh'
 # Prepare goes too: it writes only under derived/ (frames, proposals, GPS), which the runner brings back. Prepare
 # again stays here: its --keep-reviews carries the confirmed frames inside the review database, which never comes back.
-REMOTE_GPU_ACTIONS = tuple(action for action in EXCLUSIVE_GPU if action != 'setup_vlm') + tuple(SHARED_GPU) + ('prepare',)
+REMOTE_GPU_ACTIONS = tuple(action for action in EXCLUSIVE_GPU if action not in ('setup_vlm', 'train_big_model')) + tuple(SHARED_GPU) + ('prepare',)
 # The lock of openpilot.distill's GPU work (its helpers and its training take it): its holder is on a card too.
 GPU_LOCK = '/run/lock/v100-gpu.lock'
 # A card used by a program that is neither a job of the panel nor work it knows from a terminal (another container,
@@ -1083,6 +1086,8 @@ class Panel:
             # Who proposes (a preparation) or is measured: "Measure Qwen3-VL" rather than "Measure a proposer".
             proposer = _proposer_of(path) if action in PROPOSER_ACTIONS else None
             label = ACTIONS[action]['label']
+            if action == 'train_big_model':
+                label = (_read_json(path.with_suffix('.json')) or {}).get('label', label)
             if action == 'measure_proposer' and proposer is not None:
                 from nnslr_tools.preannotate import PROPOSER_NAMES
                 label = 'Measure ' + PROPOSER_NAMES.get(proposer, proposer)
@@ -1579,6 +1584,9 @@ class Panel:
                 reason = CUTTER_SCRIPT + ' is missing in this installation'
             elif name == 'train_decider' and not (self.repo / DECIDER_SCRIPT).is_file():
                 reason = DECIDER_SCRIPT + ' is missing in this installation'
+            elif name == 'train_big_model':
+                # The localized drives are counted only when opening this section, not on every status poll.
+                reason = big_model.missing() or gpu_reason or ('' if cards else 'no local GPU available')
             elif name == 'train_brain' and not (self.repo / BRAIN_SCRIPT).is_file():
                 reason = BRAIN_SCRIPT + ' is missing in this installation'
             elif name == 'train_brain' and (missing := self._brain_drives_missing()):
@@ -2733,6 +2741,15 @@ class Panel:
             raise PanelError(404, 'unknown_action', 'Unknown action.')
         start_env = {}
         start_args = []
+        label = ACTIONS[action]['label']
+        if action == 'train_big_model':
+            try:
+                label = big_model.validate(self.root, options or {})
+            except ValueError as exc:
+                raise PanelError(400, 'bad_option', str(exc)) from exc
+            start_args = [options[key] for key in big_model.OPTIONS]
+        elif set(options or {}).intersection(big_model.OPTIONS):
+            raise PanelError(400, 'bad_option', 'Only Big Model takes driving model options.')
         if 'size' in (options or {}) and action != 'train_cutter':
             raise PanelError(400, 'bad_option', 'Only "Train the cutter" takes a band size.')
         if (options or {}).get('families') is not None and 'families' not in ACTION_OPTIONS.get(action, ()):
@@ -2976,6 +2993,13 @@ class Panel:
         if not self.actions_enabled or not self.available():
             raise PanelError(403, 'actions_disabled', 'The panel is read-only on this server.')
         group = ACTIONS[action]['group']
+        if action == 'train_big_model':
+            from nnslr_tools.localized import distill_root
+            if missing := big_model.missing():
+                raise PanelError(409, 'not_available', missing)
+            if not big_model.segments(self.root):
+                raise PanelError(409, 'not_available', 'No localized dashcam segments. Check the drive logs and localizer.')
+            start_env['PYTHONPATH'] = os.pathsep.join((str(distill_root().resolve()), str(self.repo / 'src')))
         if action == 'update' and not (self.repo / 'helpers/update.sh').is_file():
             raise PanelError(403, 'actions_disabled', 'helpers/update.sh is missing in this installation.')
         fetch_python = None
@@ -3030,6 +3054,8 @@ class Panel:
         takes_card = (action in EXCLUSIVE_GPU and not dry) or action in SHARED_GPU or (
             action in PREPARING and (proposer is None or proposer in GPU_PROPOSERS))
         cards = _cards_of(self.system()) if takes_card else []
+        if action == 'train_big_model' and not cards:
+            raise PanelError(409, 'not_available', 'No local GPU available for Big Model.')
         with self._lock:
             activities = self.activities()
             conflict = _conflicting_group(group, self._running_groups(activities))
@@ -3043,7 +3069,7 @@ class Panel:
             path = self.logs / (job_id + '.log')
             if path.exists():
                 raise PanelError(409, 'busy', 'An action has just started: try again in a second.')
-            command = list(ACTIONS[action]['command']) + start_args
+            command = _job_command(action) + start_args
             if action == 'prepare':
                 command.append('--jobs=' + os.environ.get(PREPARE_JOBS_ENV, '2'))
             if action == 'train_classifier':
@@ -3090,6 +3116,8 @@ class Panel:
             # not always say. Our networks: the parts in use now, by name (the Models tab can change them while it
             # runs).
             kept = {**(_read_json(path.with_suffix('.json')) or {}), 'gpus': gpus, 'own_progress': True}
+            if action == 'train_big_model':
+                kept['label'] = label
             if proposer is not None:
                 kept.update({'proposer': proposer, **({'networks': _active_parts(self.root)} if proposer == 'ours' else {})})
             path.with_suffix('.json').write_text(json.dumps(kept) + '\n', encoding='utf-8')
@@ -3108,7 +3136,7 @@ class Panel:
         # Reaps the process as soon as it ends, so it never stays a zombie, and starts the next training of a pipeline.
         threading.Thread(target=self._reap, args=(process,), daemon=True).start()
         self._prune_progress()
-        return {'id': job_id, 'action': action, 'label': ACTIONS[action]['label']}
+        return {'id': job_id, 'action': action, 'label': label}
 
     def _take_card(self, action: str, proposer: str | None, cards: list[dict], activities: list[dict]) -> list[int] | None:
         """The card a job starts on (called under the lock): a preparation the one with the most free memory (Qwen3-VL
@@ -3652,6 +3680,15 @@ def _read_json(path: Path) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def _job_command(action: str) -> list[str]:
+    """The same command prefix at launch and when finding a job after a restart."""
+    command = list(ACTIONS.get(action, {}).get('command', []))
+    if action == 'train_big_model':
+        from nnslr_tools.localized import distill_root
+        command.insert(0, str(distill_root() / '.venv/bin/python'))
+    return command
+
+
 def _wrapper_pid(logs: Path, job_id: str) -> int | None:
     """The pid of a job's wrapper (<job id>.pid) while it still runs that job, None when it ended."""
     try:
@@ -3661,7 +3698,7 @@ def _wrapper_pid(logs: Path, job_id: str) -> int | None:
         return None
     # The pid may have been reused by another program: it must be the wrapper of this action.
     action = job_id.split('-', 2)[2]
-    wanted = [part.encode() for part in ACTIONS.get(action, {}).get('command', [])]
+    wanted = [part.encode() for part in _job_command(action)]
     wrappers = [[b'bash', b'-c', wrapper.encode(), b'panel'] for wrapper in (WRAPPER, *OLD_WRAPPERS)]
     if not wanted or command[:4] not in wrappers or command[4:4 + len(wanted)] != wanted:
         return None

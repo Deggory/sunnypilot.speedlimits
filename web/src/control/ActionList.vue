@@ -14,6 +14,7 @@ defineEmits<{run: [name: ActionName, state: ActionState]}>();
 
 // Keep the training buttons identifiable even on the first status read after a restart.
 const TRAIN_LABELS: Partial<Record<ActionName, string>> = {
+  train_big_model: 'Big Model',
   train_cutter: 'Train the cutter', train_classifier: 'Train the classifier', train_brain: 'Train the brain',
 };
 
