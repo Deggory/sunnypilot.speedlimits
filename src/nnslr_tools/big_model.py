@@ -11,7 +11,12 @@ from pathlib import Path
 
 from nnslr_tools import localized
 
-OPTIONS = ('big_source', 'big_task', 'big_steps', 'big_batch', 'big_student')
+PREPARE_OPTIONS = ('big_brain',)
+OPTIONS = ('big_source', 'big_task', 'big_steps', 'big_batch', 'big_student', 'big_brain', 'big_speeds')
+ACTION_OPTIONS = {'prepare_big_model': PREPARE_OPTIONS, 'train_big_model': OPTIONS}
+CHECKPOINT = 'brain-last.pt'  # The epoch actually kept by Training › Brain, including "Keep best".
+BRAIN = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}-brain(?:-[a-zA-Z0-9_-]+)?')
+SHA = re.compile('[0-9a-f]{64}')
 JOB = re.compile(r'[0-9]{8}-[0-9]{6}-train_big_model')
 OUTPUT = {'tune': 'big_driving_supercombo.onnx', 'distill': 'supercombo.pt'}
 REPOSITORY = 'https://huggingface.co/commaai/openpilot_driving_models'
@@ -34,7 +39,11 @@ CATALOG = {
 }
 
 
-def missing() -> str:
+def missing(action: str = 'train_big_model', repo: Path | None = None) -> str:
+    if action == 'prepare_big_model':
+        if not os.access((repo or Path(__file__).resolve().parents[2]) / '.venv-gpu/bin/python', os.X_OK):
+            return 'the Smart Speed GPU environment is missing'
+        return ''
     distill = localized.distill_root()
     if not os.access(distill / '.venv/bin/python', os.X_OK) or not all(
             (distill / 'supervised' / name).is_file() for name in
@@ -78,6 +87,61 @@ def segments(root: Path) -> dict[str, tuple[Path, Path]]:
     return result
 
 
+def _metadata(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def brain_info(root: Path, run: str) -> dict:
+    """Only a finished, reproducible 4 Hz Brain with its own readers, never a path from the browser."""
+    if not isinstance(run, str) or not BRAIN.fullmatch(run):
+        raise ValueError('Select a trained Smart Speed Brain.')
+    folder = root / 'runs' / run
+    info = _metadata(folder / 'result.json')
+    weights = folder / CHECKPOINT
+    if (folder.is_symlink() or not weights.is_file() or weights.is_symlink() or not weights.stat().st_size
+            or not (folder / 'routes.json').is_file() or info.get('dry_run') is not False
+            or info.get('rate_hz') != 4 or not isinstance(info.get('sign_networks'), dict)
+            or not all(info['sign_networks'].get(name) for name in ('cutter', 'classifier'))
+            or not isinstance(info.get('kept'), dict) or not isinstance(info['kept'].get('epoch'), int)
+            or not info.get('split_sha256') or not isinstance(info.get('groups'), list)
+            or info.get('map_limit') or 'map_limit' in info['groups']):
+        raise ValueError('Train a 4 Hz Smart Speed Brain with its sign networks first.')
+    return info
+
+
+def prepared(root: Path, run: str) -> dict:
+    """Cheap status for the page. Check both content hashes again before using the speeds."""
+    folder = root / 'big_model/teachers' / run
+    info = _metadata(folder / 'ready.json')
+    try:
+        if (info['brain'] == run and SHA.fullmatch(info['sha256']) and SHA.fullmatch(info['brain_sha256'])
+                and info['weights_mtime'] == (root / 'runs' / run / CHECKPOINT).stat().st_mtime_ns
+                and info['segments'] > 0 and (folder / (info['sha256'] + '.json')).is_file()):
+            return info
+    except (KeyError, TypeError, OSError):
+        pass
+    return {}
+
+
+def brains(root: Path) -> list[dict]:
+    active = (_metadata(root / 'models/active.json').get('brain') or {}).get('id')
+    choices = []
+    for path in sorted((root / 'runs').glob(f'*-brain*/{CHECKPOINT}'), reverse=True):
+        run = path.parent.name
+        try:
+            brain_info(root, run)
+        except (ValueError, OSError):
+            continue
+        cache = prepared(root, run)
+        choices.append({'key': run, 'in_use': active == f'brain:{run}/brain',
+                        'speeds': cache.get('sha256'), 'segments': cache.get('segments', 0)})
+    return sorted(choices, key=lambda item: not item['in_use'])
+
+
 def runs(root: Path) -> dict[str, dict]:
     """Only complete local artifacts. The worker writes result.json last, atomically."""
     found = {}
@@ -89,7 +153,9 @@ def runs(root: Path) -> dict[str, dict]:
             info = json.loads(path.read_text())
             artifact = path.parent / OUTPUT[info['task']]
             if (info['base'] in CATALOG and artifact.is_file() and not artifact.is_symlink()
-                    and artifact.stat().st_size and re.fullmatch('[0-9a-f]{64}', info['sha256'])
+                    and artifact.stat().st_size and SHA.fullmatch(info['sha256'])
+                    and BRAIN.fullmatch(info['brain']) and SHA.fullmatch(info['brain_sha256'])
+                    and SHA.fullmatch(info['speeds_sha256'])
                     and (info['source'] in CATALOG or JOB.fullmatch(info['source']))
                     and info['batch'] in (1, 2, 4, 8) and isinstance(info['steps'], int)
                     and math.isfinite(info['loss']) and isinstance(info['finished'], str)):
@@ -102,17 +168,24 @@ def runs(root: Path) -> dict[str, dict]:
 def choices(root: Path) -> dict:
     sources = [{'key': key, 'title': title, 'url': f'{REPOSITORY}/blob/{REVISION}/{key}/{OUTPUT["tune"]}'}
                for key, (title, _) in CATALOG.items()]
-    return {'sources': sources, 'segments': len(segments(root)), 'runs': [
+    return {'sources': sources, 'brains': brains(root), 'segments': len(segments(root)), 'runs': [
         {'key': key, 'title': CATALOG[item['base']][0], 'task': item['task'], 'steps': item['steps'],
+         'brain': item['brain'], 'speeds': item['speeds_sha256'],
          'source': item['source'], 'batch': item['batch'], 'loss': item['loss'], 'finished': item['finished']}
         for key, item in runs(root).items()]}
 
 
-def validate(root: Path, options: dict) -> str:
+def validate(root: Path, options: dict, action: str = 'train_big_model') -> str:
     """Check the complete request and return the job label, including the base model."""
-    if set(options) != set(OPTIONS) or not all(isinstance(v, str) for v in options.values()):
-        raise ValueError('Choose the model, task, steps, batch size and student.')
-    source, task, steps, batch, student = (options[name] for name in OPTIONS)
+    if set(options) != set(ACTION_OPTIONS[action]) or not all(isinstance(v, str) for v in options.values()):
+        raise ValueError('Choose a Smart Speed Brain and all required Big Model settings.')
+    brain = options['big_brain']
+    brain_info(root, brain)
+    if action == 'prepare_big_model':
+        return 'Prepare Smart Speed targets · ' + brain
+    if prepared(root, brain).get('sha256') != options['big_speeds']:
+        raise ValueError('Prepare speeds with the selected Smart Speed Brain first.')
+    source, task, steps, batch, student = (options[name] for name in OPTIONS[:5])
     if task not in OUTPUT or not re.fullmatch('[1-9][0-9]{0,5}', steps) or int(steps) > 100000:
         raise ValueError('Choose Fine-tune or Distill and 1 to 100,000 steps.')
     if batch not in ('1', '2', '4', '8'):

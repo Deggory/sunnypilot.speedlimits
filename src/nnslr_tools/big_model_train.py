@@ -58,8 +58,90 @@ def link_dataset(directory: Path, segments: dict) -> None:
             (folder / name).symlink_to(source.absolute())
 
 
+def speed_snapshot(root: Path, options: dict) -> dict:
+    """Never silently replace a Brain or use labels prepared by different weights."""
+    run, digest = options['big_brain'], options['big_speeds']
+    ready = bm.prepared(root, run)
+    if not bm.SHA.fullmatch(digest) or ready.get('sha256') != digest:
+        raise ValueError('The Smart Speed targets changed. Choose the Brain again.')
+    path = root / 'big_model/teachers' / run / (digest + '.json')
+    saved = json.loads(verified(path, digest).read_text())
+    verified(root / 'runs' / run / bm.CHECKPOINT, saved['brain_sha256'])
+    brain = bm.brain_info(root, run)
+    if (saved['brain'] != run or saved['brain_sha256'] != ready['brain_sha256'] or saved['rate_hz'] != 4
+            or saved['split'] != brain['split_sha256'] or saved.get('sign_networks') != brain['sign_networks']
+            or not saved['rows']):
+        raise ValueError('This speed snapshot does not match the selected Smart Speed Brain.')
+    return saved
+
+
 class EmptyBatch(Exception):
     """No sample in this segment fits the cameras after calibration augmentation."""
+
+
+def align_speeds(rows, times, indices, fps, hz):
+    """The last 4 Hz decision on each sampled road frame, never a future or missing tick."""
+    import numpy as np
+
+    frames, ns, _, speed = zip(*rows, strict=True)
+    frames = np.asarray(frames)
+    # The log records exposure start, the localizer stamps the exposure centre.
+    if (np.any(np.diff(frames) <= 0) or frames[0] < 0 or frames[-1] >= len(times)
+            or not np.all(np.abs(times[frames] - np.asarray(ns) / 1e9) < 1 / fps)
+            or not np.isfinite(speed).all()):
+        raise ValueError('Smart Speed targets do not match the camera frames. Prepare speeds again.')
+    at = np.searchsorted(frames, indices, side='right') - 1
+    age = times[indices] - times[frames[at]]
+    known = (at >= 0) & (indices - frames[at] < fps / hz) & (age >= 0) & (age < 1 / hz)
+    dt = np.diff(times[indices], axis=1)
+    valid = known.all(axis=1) & (dt > 0).all(axis=1) & (dt < 1 / hz).all(axis=1) & (np.diff(at, axis=1) <= 1).all(axis=1)
+    return valid, np.asarray(speed, dtype=np.float32)[at], dt.astype(np.float32)
+
+
+def smart_batches(dataset, snapshot):
+    """Distill chooses the random camera rows inside _load_segment. Capture that exact selection
+    and apply its calibration mask to the teacher rows too. The worker is single-process."""
+    from supervised import dataset as ds
+
+    original_images, original_decode, original_segment = ds._load_images, ds.decode_frames, ds._load_segment
+    current = {}
+
+    def images(fs, folder, info, fidxs, temporal, eulers, frame_skip, n_frames, local_rank):
+        import numpy as np
+
+        if not len(fidxs):
+            raise EmptyBatch
+        rows = snapshot['rows'][Path(folder).name]
+        # Each step uses two images. The first pair also reaches one frame before
+        # the sequence; that image must not come from a held-out partition either.
+        if n_frames != 2 or not np.all(np.diff(temporal, axis=1) == frame_skip):
+            raise ValueError('Unsupported Distill camera history.')
+        context = np.concatenate((temporal[:, :1] - frame_skip, temporal), axis=1)
+        keep, speeds, dt = align_speeds(rows, info['fcamera/t'], context, ds.CAMERA_FPS, snapshot['rate_hz'])
+        if not keep.any():
+            raise EmptyBatch
+        narrow, wide, target, valid = original_images(fs, folder, info, fidxs, temporal, eulers, frame_skip, n_frames, local_rank)
+        valid &= keep
+        if not valid.any():
+            raise EmptyBatch
+        current.update(smart_mps=speeds[valid, 1:], smart_dt=dt[valid, 1:])
+        return narrow, wide, target, valid
+
+    def segment(*args):
+        current.clear()
+        try:
+            inputs, targets = original_segment(*args)
+        except EmptyBatch:
+            return None, None
+        if 'smart_mps' not in current or len(inputs['img']) != len(current['smart_mps']):
+            raise ValueError('Distill did not preserve the Smart Speed frame selection.')
+        return inputs, {**targets, **current}
+
+    ds._load_images, ds.decode_frames, ds._load_segment = images, decode_frames, segment
+    try:
+        yield from dataset
+    finally:
+        ds._load_images, ds.decode_frames, ds._load_segment = original_images, original_decode, original_segment
 
 
 def decode_frames(path, index, wanted, **kwargs):
@@ -195,6 +277,27 @@ def save_policy(source: Path, model, destination: Path) -> None:
     temporary.replace(destination)
 
 
+def rollout_speed(acceleration, initial, dt):
+    """Integrate the action head in m/s on the actual exposure intervals of this sample."""
+    if acceleration.shape != (len(dt), dt.shape[1] + 1) or initial.shape != (len(dt), 1):
+        raise ValueError('Incompatible Smart Speed action sequence.')
+    return initial + ((acceleration[:, :-1] + acceleration[:, 1:]) * .5 * dt).cumsum(1)
+
+
+def smart_loss(action, targets):
+    import torch
+    import torch.nn.functional as F
+
+    # The measured initial velocity is an initial condition, not a label. No fixed
+    # look-ahead or manually chosen acceleration for a change in set speed.
+    initial = torch.as_tensor(targets['pose'][:, 0, :1], device=action.device)
+    speeds = rollout_speed(action[..., 1], initial, torch.as_tensor(targets['smart_dt'], device=action.device))
+    desired = torch.as_tensor(targets['smart_mps'][:, 1:], device=action.device)
+    if desired.shape != speeds.shape:
+        raise ValueError('Incompatible Smart Speed targets.')
+    return F.smooth_l1_loss(speeds, desired), (speeds.detach() - desired).abs().mean() * 3.6
+
+
 def batch_loss(teacher, model, inputs, targets, *, tune: bool, check: bool):
     import torch
     import torch.nn.functional as F
@@ -220,30 +323,34 @@ def batch_loss(teacher, model, inputs, targets, *, tune: bool, check: bool):
         if check:
             torch.testing.assert_close(action, reference, rtol=0.02, atol=0.02,
                                        msg='The trainable policy does not reproduce the ONNX actions.')
-        # Distill's action target: [lateral acceleration, longitudinal acceleration].
-        # Fit the latter to the drive, anchoring the other three channels to the teacher.
-        reference[..., 1] = torch.from_numpy(targets['action'][..., 1]).cuda()
-        return F.mse_loss(action, reference)
-    with torch.autocast('cuda', dtype=torch.float16):
-        loss, _ = loss_fn(model(gpu(inputs)), gpu(targets), gpu(answer), loss_weights_for(teacher))
-    return loss
+        # Preserve the other channels and regularize changes to the original acceleration.
+        anchor = F.mse_loss(action, reference)
+    else:
+        # Distill's supervised action loss takes a prefix. Keep the lateral target only:
+        # the recording must never replace Smart Speed as the longitudinal teacher.
+        auxiliary = {key: val for key, val in targets.items() if not key.startswith('smart_')}
+        auxiliary['action'] = targets['action'][..., :1]
+        with torch.autocast('cuda', dtype=torch.float16):
+            prediction = model(gpu(inputs))
+            anchor, _ = loss_fn(prediction, gpu(auxiliary), gpu(answer), loss_weights_for(teacher))
+        action = prediction['action'].float()
+
+    speed_loss, error = smart_loss(action, targets)
+    return anchor + speed_loss, error
 
 
-def train(directory: Path, source: Path, student: Path | None, options: dict, data: Path) -> float:
+def train(directory: Path, source: Path, student: Path | None, options: dict, data: Path, snapshot: dict) -> float:
     import torch
-    from supervised import dataset as distill_dataset
     from supervised.checkpoints import atomic_torch_save
     from supervised.dataset import Comma5kDataset, DatasetConfig
 
-    # The worker owns this interpreter and reads the dataset in-process.
-    distill_dataset.decode_frames = decode_frames
     task = options['big_task']
     tune = task == 'tune'
     steps = int(options['big_steps'])
     dataset = Comma5kDataset(DatasetConfig(str(data), batch_size=int(options['big_batch'])))
     if not dataset.segments:
         raise ValueError('No training segments in the Distill split.')
-    batches = iter(dataset)
+    batches = smart_batches(dataset, snapshot)
     teacher, model = load_models(source, student, tune)
     parameters = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(parameters, lr=1e-5 if tune else 3e-4, weight_decay=1e-3, fused=True)
@@ -253,21 +360,16 @@ def train(directory: Path, source: Path, student: Path | None, options: dict, da
     step = empty = overflows = 0
     with (directory / 'metrics.jsonl').open('x') as metrics:
         while step < steps:
-            try:
-                inputs, targets = next(batches)
-            except EmptyBatch:
-                # The exception closes the dataset's generator. Start a new shuffled pass.
-                batches = iter(dataset)
-                inputs = None
+            inputs, targets = next(batches)
             if inputs is None or not len(inputs['img']):
                 empty += 1
                 if empty >= len(dataset.segments):
-                    raise ValueError('No usable camera pairs in the training segments.')
+                    raise ValueError('No complete camera sequences with matching Smart Speed targets.')
                 continue
             empty = 0
             optimizer.zero_grad(set_to_none=True)
-            loss = batch_loss(teacher, model, inputs, targets, tune=tune, check=step == 0)
-            value = loss.item()
+            loss, speed_error = batch_loss(teacher, model, inputs, targets, tune=tune, check=step == 0)
+            value, error = loss.item(), speed_error.item()
             if not math.isfinite(value):
                 raise ValueError('Non-finite training loss.')
             scaler.scale(loss).backward()
@@ -283,8 +385,8 @@ def train(directory: Path, source: Path, student: Path | None, options: dict, da
                 continue
             overflows = 0
             step += 1
-            print(json.dumps({'step': step, 'loss': value}), file=metrics, flush=True)
-            text = f'{label} · step {step}/{steps} · loss {value:.5g}'
+            print(json.dumps({'step': step, 'loss': value, 'smart_mae_kph': error}), file=metrics, flush=True)
+            text = f'{label} · step {step}/{steps} · loss {value:.5g} · Smart Speed Δ {error:.2f} km/h'
             report('big_model', step, steps, text)
             if step == 1 or step % 10 == 0 or step == steps:
                 print(text)
@@ -320,10 +422,14 @@ def main() -> None:
     key, task, student = options['big_source'], options['big_task'], options['big_student']
     base = local[key]['base'] if key in local else key
     print(f'== 1/3 Check {bm.CATALOG[base][0]} and the recordings ==')
-    segments = bm.segments(root)
+    snapshot = speed_snapshot(root, options)
+    provenance = {'brain': snapshot['brain'], 'brain_sha256': snapshot['brain_sha256'],
+                  'speeds_sha256': options['big_speeds'], 'split': snapshot['split'], 'sign_networks': snapshot['sign_networks']}
+    print(f"Smart Speed teacher: {snapshot['brain']} · {snapshot['rate_hz']} Hz")
+    segments = {key: item for key, item in bm.segments(root).items() if key in snapshot['rows']}
     if not segments:
-        raise ValueError('No localized dashcam segments.')
-    write_run_info(directory / 'run.json', {**options, 'segments': sorted(segments), 'revision': bm.REVISION,
+        raise ValueError('No localized dashcam segments with Smart Speed targets.')
+    write_run_info(directory / 'run.json', {**options, **provenance, 'segments': sorted(segments), 'revision': bm.REVISION,
                                             'source_sha256': local[key]['sha256'] if key in local else bm.CATALOG[key][1]})
     print(f'{task}: {key}, student: {student}, {len(segments)} segments, '
           f'{options["big_steps"]} steps, batch {options["big_batch"]}')
@@ -331,8 +437,9 @@ def main() -> None:
         link_dataset(Path(temp), segments)
         source = checkpoint(root, key, local)
         initial = checkpoint(root, student, local) if student != 'fresh' else None
-        loss = train(directory, source, initial, options, Path(temp))
+        loss = train(directory, source, initial, options, Path(temp), snapshot)
     write_run_info(directory / 'result.json', {
+        **provenance,
         'task': task, 'base': base, 'source': key, 'batch': int(options['big_batch']),
         'steps': int(options['big_steps']), 'loss': loss,
         'finished': datetime.now(UTC).isoformat(), 'sha256': sha256_of(directory / bm.OUTPUT[task])})

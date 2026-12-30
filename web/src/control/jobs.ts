@@ -12,7 +12,7 @@ export const JOB_STATE: Record<JobState, [label: string, kind: string]> = {
 
 /** The group of each action (nnslr_tools.panel.ACTIONS): a terminal activity of the same group is that work. */
 export const ACTION_GROUP: Record<ActionName, string> = {
-  train_big_model: 'train',
+  prepare_big_model: 'train', train_big_model: 'train',
   interventions: 'prepare',
   fetch: 'fetch', fetch_connect: 'connect', prepare: 'prepare', prepare_again: 'prepare', measure_proposer: 'train', setup_vlm: 'train', dataset: 'train', train: 'train', train_continue: 'train', train_resume: 'train',
   train_classifier: 'train', train_cutter: 'train', train_decider: 'train', train_brain: 'train', brain_replay: 'train', regression: 'train', update: 'update', ai_review: 'ai',
@@ -25,7 +25,7 @@ export const ACTION_GROUP: Record<ActionName, string> = {
 
 /** The icon of each action, on its button. */
 export const ACTION_ICON: Record<ActionName, IconName> = {
-  train_big_model: 'train',
+  prepare_big_model: 'prepare', train_big_model: 'train',
   interventions: 'routes',
   fetch: 'download', fetch_connect: 'download', prepare: 'prepare', prepare_again: 'resume', measure_proposer: 'train', setup_vlm: 'download', dataset: 'import', train: 'train', train_continue: 'train',
   train_resume: 'resume', train_classifier: 'train', train_cutter: 'train', train_decider: 'train', train_brain: 'train',
@@ -41,7 +41,7 @@ export const ACTION_ICON: Record<ActionName, IconName> = {
  * in the phone menu), the link of "Running now" in the server's panel. The update has no tab: the page reloads.
  */
 export const ACTION_TAB: Record<ActionName, string | null> = {
-  train_big_model: '/train',
+  prepare_big_model: '/train', train_big_model: '/train',
   interventions: '/speed-review',
   fetch: '/prepare', fetch_connect: '/prepare', prepare: '/prepare', prepare_again: '/prepare', setup_vlm: '/prepare',
   dataset: '/dataset', road_types: '/prepare',
@@ -171,7 +171,7 @@ export function terminalActivities(status: PanelStatus | null, groups?: string[]
  * road labeler but for its dry runs, the replay of a drive). */
 const GPU_ACTIONS: ActionName[] = ['prepare', 'prepare_again', 'measure_proposer', 'setup_vlm', 'train', 'train_continue',
   'train_resume', 'train_classifier', 'train_cutter', 'train_decider', 'train_brain', 'regression', 'road_labeler_train',
-  'road_labeler_predict', 'simulate', 'train_big_model'];
+  'road_labeler_predict', 'simulate', 'prepare_big_model', 'train_big_model'];
 /** The same for work started from a terminal, by group ("other": the driving model of openpilot.distill). */
 const GPU_GROUPS = ['prepare', 'train', 'other'];
 

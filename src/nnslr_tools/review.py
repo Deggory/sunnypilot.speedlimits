@@ -2202,12 +2202,12 @@ def make_handler(app: ReviewApp):
                     options.update((key, body[key]) for key in ('replay',) if isinstance(body, dict) and key in body)
                     # A Big Model job requires every choice explicitly. Reject unknown or mistyped
                     # fields instead of dropping them and launching a different training.
-                    from nnslr_tools.big_model import OPTIONS as big_options
+                    from nnslr_tools import big_model
                     if isinstance(body, dict):
-                        if run.group(1) == 'train_big_model':
+                        if run.group(1) in big_model.ACTION_OPTIONS:
                             options = body
                         else:
-                            options.update((key, body[key]) for key in big_options if key in body)
+                            options.update((key, body[key]) for key in big_model.OPTIONS if key in body)
                     options = options or None
                     # [ai-reviewer] - END
                     job = app.panel.start(run.group(1), options)

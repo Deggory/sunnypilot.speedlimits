@@ -53,7 +53,7 @@ function sectionOf(action: ActionName): Section | null {
   if (action === 'train_cutter') return 'cutter';
   if (action === 'train_classifier') return 'classifier';
   if (action === 'train_brain') return 'brain';
-  if (action === 'train_big_model') return 'big-model';
+  if (action === 'train_big_model' || action === 'prepare_big_model') return 'big-model';
   return PIPELINE_ACTIONS.includes(action) ? 'pipeline' : null;
 }
 /** The newest job of a section (running or the last one). */
@@ -349,7 +349,7 @@ const numbers = computed(() => {
   </a>
 
   <BigModelPicker v-if="section === 'big-model'" :status="status" :job="job"
-                  @run="(state, options) => emit('run', 'train_big_model', state, undefined, options)"
+                  @run="(name, state, options) => emit('run', name, state, undefined, options)"
                   @stop="emit('stop', $event)" @details="emit('details', $event)"/>
   <section v-else class="card role-card train-section" :id="'train-' + section" :data-role="section" aria-live="polite">
     <p v-if="section === 'cutter'" class="role-what">SignNet, the same network the comma runs: it finds every box that could be a sign at the top of the frame. It must miss nothing: the classifier drops its false boxes.</p>

@@ -80,7 +80,9 @@ The first run of a day downloads that day's GNSS orbits and ionosphere maps (lai
 
 Use the same `NNSLR_DISTILL_ROOT` as the localizer, with the `openpilot.distill` training code (tested against the interfaces at `4d53540`) and its V100 environment (`uv sync --extra v100` in that checkout). This supplies PyTorch, CUDA ONNX Runtime, NVDEC and the `supervised` modules. The panel starts `nnslr_tools.big_model_train` with that interpreter on one free local GPU. There is no CPU training mode.
 
-Read the drive logs and localize the dashcam drives first. The worker links both cameras and the existing localizer files into a temporary dataset. It downloads the selected queue-format ONNX from the pinned Hugging Face revision on first use (about 0.8 GB per model), checks its SHA-256 and keeps it in `data/big_model/sources/`. New students also need access to timm's ImageNet weights on first use. Allow space in `data/big_model/runs/` for each new ONNX or student, its settings, metrics and final checksum. Only a completed `result.json` makes a run selectable.
+Read the drive logs, localize the dashcam drives and train Smart Speed first. **Prepare speeds** runs `nnslr_tools.big_model_teacher` in Smart Speed's `.venv-gpu`. It requires the selected 4 Hz vision Brain's kept checkpoint, route list, frozen split, original sign readings and prepared pictures. It writes per-segment predictions and the checkpoint hash under `data/big_model/teachers/<brain>/`. Only a finished replay publishes `ready.json`. A missing, changed or mismatched Brain or snapshot blocks training.
+
+The training worker links both cameras and the existing localizer files into a temporary dataset. It downloads the selected queue-format ONNX from the pinned Hugging Face revision on first use (about 0.8 GB per model), checks its SHA-256 and keeps it in `data/big_model/sources/`. New students also need access to timm's ImageNet weights on first use. Allow space in `data/big_model/runs/` for each new ONNX or student, its settings, metrics and final checksum. Only a completed `result.json` makes a run selectable.
 
 ### The OpenStreetMap maps (downloaded by themselves)
 
